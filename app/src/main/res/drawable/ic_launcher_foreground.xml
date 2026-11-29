@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 108dp adaptive icon: a stepped turned part in section with a dimension line. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF1B1F27"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="miter"
+        android:pathData="M34,30 L42,30 L42,40 L72,40 L72,68 L42,68 L42,78 L34,78 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF2457A6"
+        android:strokeWidth="1.6"
+        android:pathData="M28,54 L46,54 M50,54 L53,54 M57,54 L75,54 M79,54 L82,54" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFC2410C"
+        android:strokeWidth="2.2"
+        android:pathData="M80,40 L80,68 M74,40 L84,40 M74,68 L84,68" />
+    <path
+        android:fillColor="#FFC2410C"
+        android:pathData="M80,40 L77.5,46 L82.5,46 Z M80,68 L77.5,62 L82.5,62 Z" />
+</vector>

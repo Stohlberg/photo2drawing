@@ -1,0 +1,151 @@
+package hu.stohlberg.photo2drawing.vision
+
+import hu.stohlberg.photo2drawing.model.ReferenceType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.BeforeClass
+import org.junit.Test
+import org.opencv.core.Core
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint2f
+import org.opencv.core.Point
+import org.opencv.core.Scalar
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
+
+/**
+ * Renders a fake photo — a bank card and a flanged bushing on a grey mat, seen at a slant — and
+ * checks that the whole pipeline reads the bushing's real sizes back.
+ */
+class VisionPipelineTest {
+
+    companion object {
+        @BeforeClass
+        @JvmStatic
+        fun loadOpenCv() {
+            nu.pattern.OpenCV.loadLocally()
+        }
+
+        const val WORLD_PPM = 8.0 // world canvas pixels per mm
+    }
+
+    private fun mm(v: Double) = v * WORLD_PPM
+
+    /** Part outline segments: (length, diameter) from left to right. */
+    private fun renderScene(sections: List<Pair<Double, Double>>, tilt: Double): Mat {
+        val world = Mat(mm(300.0).toInt(), mm(400.0).toInt(), CvType.CV_8UC3, Scalar(74.0, 108.0, 52.0)) // green cutting mat
+        val noise = Mat(world.size(), CvType.CV_8UC3)
+        Core.randn(noise, 0.0, 5.0)
+        Core.add(world, noise, world)
+
+        // Card with 3 mm rounded corners at (40, 170) mm.
+        drawRoundedRect(world, 40.0, 170.0, 85.6, 53.98, 3.0, Scalar(170.0, 100.0, 40.0))
+        Imgproc.rectangle(world, Point(mm(48.0), mm(180.0)), Point(mm(60.0), mm(189.0)), Scalar(90.0, 190.0, 220.0), -1)
+
+        // The part, axis horizontal at y = 120 mm, starting at x = 200 mm. Metallic shading.
+        var x = 200.0
+        val axisY = 120.0
+        for ((len, d) in sections) {
+            val top = mm(axisY - d / 2).toInt()
+            val bottom = mm(axisY + d / 2).toInt()
+            for (row in top until bottom) {
+                val rel = (row - top).toDouble() / (bottom - top)
+                val shade = 120.0 + 110.0 * (1.0 - kotlin.math.abs(rel - 0.4) * 1.6).coerceIn(0.0, 1.0)
+                Imgproc.line(world, Point(mm(x), row.toDouble()), Point(mm(x + len) - 1, row.toDouble()),
+                    Scalar(shade, shade, shade + 6), 1)
+            }
+            x += len
+        }
+        noise.release()
+
+        // Camera: slanted view of the world plane.
+        val w = world.cols().toDouble()
+        val h = world.rows().toDouble()
+        val src = MatOfPoint2f(Point(0.0, 0.0), Point(w, 0.0), Point(w, h), Point(0.0, h))
+        val outW = 3000.0
+        val outH = 2250.0
+        val dst = MatOfPoint2f(
+            Point(outW * tilt, outH * 0.04), Point(outW * (1 - tilt), outH * 0.0),
+            Point(outW, outH), Point(0.0, outH * 0.97),
+        )
+        val hm = Imgproc.getPerspectiveTransform(src, dst)
+        val photo = Mat()
+        Imgproc.warpPerspective(world, photo, hm, Size(outW, outH), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+        Imgproc.GaussianBlur(photo, photo, Size(3.0, 3.0), 0.0)
+        world.release()
+        return photo
+    }
+
+    /** Writes the intermediate images when P2D_DEBUG_DIR is set, for looking at failures. */
+    private fun dump(name: String, photo: Mat, a: Analysis) {
+        val dir = System.getenv("P2D_DEBUG_DIR") ?: return
+        java.io.File(dir).mkdirs()
+        org.opencv.imgcodecs.Imgcodecs.imwrite("$dir/$name-photo.jpg", photo)
+        a.rectified?.let { org.opencv.imgcodecs.Imgcodecs.imwrite("$dir/$name-rect.jpg", it.image) }
+        a.silhouette?.let { s ->
+            val m = Mat(s.mask.height, s.mask.width, CvType.CV_8UC1)
+            m.put(0, 0, ByteArray(s.mask.data.size) { if (s.mask.data[it]) -1 else 0 })
+            org.opencv.imgcodecs.Imgcodecs.imwrite("$dir/$name-mask.png", m)
+        }
+    }
+
+    private fun drawRoundedRect(img: Mat, xMm: Double, yMm: Double, wMm: Double, hMm: Double, rMm: Double, color: Scalar) {
+        val x0 = mm(xMm); val y0 = mm(yMm); val x1 = mm(xMm + wMm); val y1 = mm(yMm + hMm); val r = mm(rMm)
+        Imgproc.rectangle(img, Point(x0 + r, y0), Point(x1 - r, y1), color, -1)
+        Imgproc.rectangle(img, Point(x0, y0 + r), Point(x1, y1 - r), color, -1)
+        for (c in listOf(Point(x0 + r, y0 + r), Point(x1 - r, y0 + r), Point(x1 - r, y1 - r), Point(x0 + r, y1 - r))) {
+            Imgproc.circle(img, c, r.toInt(), color, -1)
+        }
+    }
+
+    @Test
+    fun measuresFlangedBushingFromSlantedPhoto() {
+        val photo = renderScene(listOf(4.0 to 32.0, 18.0 to 20.0), tilt = 0.08)
+        val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        dump("bushing", photo, result)
+        assertNotNull("reference found", result.referenceCorners)
+        val profile = result.profile
+        assertNotNull("profile measured: ${result.notes}", profile)
+        profile!!
+        val s = profile.segments
+        assertEquals("sections: $s", 2, s.size)
+        assertEquals("$s", 4.0, s[0].lengthMm, 0.5)
+        assertEquals("$s", 32.0, s[0].dStartMm, 0.5)
+        assertEquals("$s", 18.0, s[1].lengthMm, 0.5)
+        assertEquals("$s", 20.0, s[1].dStartMm, 0.5)
+        result.release()
+        photo.release()
+    }
+
+    @Test
+    fun measuresThreeStepShaft() {
+        val photo = renderScene(listOf(10.0 to 12.0, 25.0 to 16.0, 8.0 to 10.0), tilt = 0.05)
+        val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        dump("shaft", photo, result)
+        val s = result.profile!!.segments
+        assertEquals("sections: $s", 3, s.size)
+        assertEquals("$s", 10.0, s[0].lengthMm, 0.5)
+        assertEquals("$s", 12.0, s[0].dStartMm, 0.5)
+        assertEquals("$s", 25.0, s[1].lengthMm, 0.5)
+        assertEquals("$s", 16.0, s[1].dStartMm, 0.5)
+        assertEquals("$s", 8.0, s[2].lengthMm, 0.5)
+        assertEquals("$s", 10.0, s[2].dStartMm, 0.5)
+        result.release()
+        photo.release()
+    }
+
+    @Test
+    fun cardIsFoundAndCornersAreAccurate() {
+        val photo = renderScene(listOf(20.0 to 20.0), tilt = 0.1)
+        val corners = ReferenceDetector.detect(photo, ReferenceType.CARD)
+        assertNotNull(corners)
+        val rect = Rectifier.rectify(photo, corners!!, ReferenceType.CARD)
+        // The rectified card must come out 85.6 × 53.98 mm: check via its corners.
+        val c = rect.referenceCorners
+        assertEquals(85.6, (c[1].x - c[0].x) / rect.pxPerMm, 0.01)
+        assertEquals(53.98, (c[3].y - c[0].y) / rect.pxPerMm, 0.01)
+        rect.release()
+        photo.release()
+    }
+}

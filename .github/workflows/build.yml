@@ -1,0 +1,68 @@
+name: Build APK
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Test and build
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Report errors
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "^e: |error:|What went wrong|Could not|FAILED|> " build.log | head -60 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+      - name: Rename APK
+        shell: bash
+        run: cp app/build/outputs/apk/release/app-release.apk Photo2Drawing.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Photo2Drawing
+          path: Photo2Drawing.apk
+
+      - name: Publish release (main)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Photo2Drawing 0.1.${{ github.run_number }}
+          body: Automatic build of ${{ github.sha }}. Download Photo2Drawing.apk on your phone and open it to install.
+          files: Photo2Drawing.apk
+          make_latest: true
+
+      - name: Publish preview (other branches)
+        if: github.ref != 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview-${{ github.run_number }}
+          name: Preview ${{ github.ref_name }} (build ${{ github.run_number }})
+          body: Preview build of branch ${{ github.ref_name }} at ${{ github.sha }}. Download Photo2Drawing.apk on your phone and open it to install.
+          files: Photo2Drawing.apk
+          prerelease: true
+          make_latest: false

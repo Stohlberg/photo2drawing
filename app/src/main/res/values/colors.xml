@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FFF4F1EA</color>
+    <color name="ink">#FF1B1F27</color>
+    <color name="signal">#FFC2410C</color>
+</resources>
