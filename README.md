@@ -10,8 +10,15 @@ Android app that turns a photo of a part into a dimensioned technical drawing.
 
 For a 3D print, export the **DXF profile** and use *Revolve* around its axis in your CAD program.
 
-This first version handles **turned parts** (shafts, bushings, knobs, spacers). Curved tubes (sweep) and
-boxy parts (several views) are next.
+Two kinds of parts so far:
+
+- **Turned parts** (shafts, bushings, knobs, spacers): a side view, section and end view. In CAD, *Revolve*
+  the DXF profile around its axis.
+- **Curved tubes** (bends, elbows, toy track pieces): bend radius, angle, tube width, straight ends and
+  flanges are read from the top photo; the cross-section (full tube, half tube, U-channel) and wall
+  thickness are chosen or typed in. In CAD, *Sweep* the DXF profile along the DXF path.
+
+Boxy parts (several views) are next.
 
 ## Install
 
@@ -30,6 +37,12 @@ Every build is signed with the same key, so a new version installs over the old 
   different from it, and each edge is placed halfway between part and surface colour.
 - **Profile:** the rotation axis is the direction the outline mirrors itself about. The diameter is
   read at every pixel along it and split into cylinders and cones.
+- **Bends:** the outer and inner edges are two concentric arcs, found with a circle fit and refined together;
+  the directions where the outline spans exactly the band between them give the bend's angle, and whatever
+  continues past each end is a flange (wider than the tube) or a straight piece.
+- **Clean-up:** the surface's own colour variation is learned from the image border, so wood grain or a
+  printed mat isn't taken for the part; shadows and the glow of translucent plastic are dropped where
+  they fade softly into the surface. Anything left can be corrected with the *Fix outline* brush.
 - **Height correction:** a part lying on its side shows its outline at axis height, closer to the
   camera than the card. The camera distance is worked out from the card's size and the lens's focal
   length (EXIF), and every size is scaled back accordingly.

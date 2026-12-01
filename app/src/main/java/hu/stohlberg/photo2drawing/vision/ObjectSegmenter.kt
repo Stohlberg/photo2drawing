@@ -201,6 +201,9 @@ object ObjectSegmenter {
         // that differs in colour stands out even when the surface is busy.
         val dist = Mat(h, w, CvType.CV_8UC1)
         val distBytes = ByteArray(w * h)
+        // Unclipped copy: strongly coloured parts go far past 255, and edge placement needs the
+        // true values to find the halfway point.
+        val distFloats = FloatArray(w * h)
         fun normDist(i: Int): Double {
             val lightness = (labBytes[i * 3].toInt() and 0xFF).toDouble()
             val darker = lightness < bg.median[0]
@@ -218,7 +221,9 @@ object ObjectSegmenter {
         }
         for (i in 0 until w * h) {
             if (usableBytes[i].toInt() == 0) continue
-            distBytes[i] = normDist(i).coerceAtMost(255.0).toInt().toByte()
+            val d = normDist(i)
+            distFloats[i] = d.toFloat()
+            distBytes[i] = d.coerceAtMost(255.0).toInt().toByte()
         }
         dist.put(0, 0, distBytes)
         toRelease += dist
@@ -234,7 +239,10 @@ object ObjectSegmenter {
         toRelease += fg
         debugSink?.invoke("seg-$workSize-dist", dist)
         debugSink?.invoke("seg-$workSize-raw", fg)
-        refineEdges(dist, fg, cut, ppm)
+        val distF = Mat(h, w, CvType.CV_32F)
+        distF.put(0, 0, distFloats)
+        refineEdges(distF, fg, cut, ppm)
+        distF.release()
 
         // Close small gaps (reflections) without rounding the inner corners at shoulders much.
         val closeK = (0.35 * ppm).roundToInt().coerceAtLeast(1) * 2 + 1
@@ -267,10 +275,8 @@ object ObjectSegmenter {
      * then makes the part look a few pixels too big. Near the outline, each pixel is therefore
      * compared with the average contrast of the part close to it instead.
      */
-    private fun refineEdges(dist: Mat, fg: Mat, cut: Double, ppm: Double) {
+    private fun refineEdges(distF: Mat, fg: Mat, cut: Double, ppm: Double) {
         val k = (1.5 * ppm).roundToInt().coerceAtLeast(2) * 2 + 1
-        val distF = Mat()
-        dist.convertTo(distF, CvType.CV_32F)
         val maskF = Mat()
         fg.convertTo(maskF, CvType.CV_32F, 1.0 / 255.0)
         val weighted = Mat()
@@ -293,7 +299,7 @@ object ObjectSegmenter {
         Imgproc.erode(fg, core, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(coreK.toDouble(), coreK.toDouble())))
         Core.bitwise_and(refined, fg, refined)
         Core.bitwise_or(core, refined, fg)
-        listOf(distF, maskF, weighted, share, localObject, refined, core).forEach { it.release() }
+        listOf(maskF, weighted, share, localObject, refined, core).forEach { it.release() }
     }
 
     /**

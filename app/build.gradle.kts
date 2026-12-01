@@ -65,6 +65,7 @@ android {
             it.systemProperty("roborazzi.test.record", project.findProperty("roborazzi.record") ?: "false")
             it.systemProperty("robolectric.graphicsMode", "NATIVE")
             it.maxHeapSize = "3g"
+            System.getenv("P2D_DEBUG")?.let { v -> it.systemProperty("p2d.debug", v) }
         }
     }
     packaging {

@@ -60,5 +60,6 @@ class RealPhotoTest {
         }
         println("profile: ${a.profile?.segments}")
         println("asymmetry: ${a.profile?.asymmetry}")
+        println("sweep: ${a.sweep}")
     }
 }

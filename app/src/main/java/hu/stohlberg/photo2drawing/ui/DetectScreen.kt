@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import hu.stohlberg.photo2drawing.AppViewModel
+import hu.stohlberg.photo2drawing.drawing.SweepDrawing
 import hu.stohlberg.photo2drawing.model.PartKind
 import hu.stohlberg.photo2drawing.model.Pt
 import hu.stohlberg.photo2drawing.model.ReferenceType
@@ -114,7 +115,7 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
                     TextButton(onClick = vm::rotateAxis) { Text("Flip axis", color = P2D.Ink) }
                 }
                 SectionLabel("Build as")
-                KindList(p.kind)
+                KindList(p.kind, vm::setKind)
             }
             ui.notes.forEach { n ->
                 Text(n, fontSize = 13.sp, color = P2D.SignalDark, lineHeight = 18.sp)
@@ -132,7 +133,7 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
             } else {
                 SecondaryButton("Retake", onRetake)
                 PrimaryButton("Add dimensions", { vm.openDimensions(p.id) }, Modifier.weight(1f),
-                    enabled = !ui.busy && p.segments.isNotEmpty())
+                    enabled = !ui.busy && p.hasShape)
             }
         }
     }
@@ -187,9 +188,18 @@ private fun RectifiedView(vm: AppViewModel, bitmap: android.graphics.Bitmap) {
                         join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
             }
+            if (p.kind == PartKind.SWEEP && p.sweep != null) {
+                sweepPhotoMap(p, fit)?.let { map ->
+                    val o = SweepDrawing.outline(p.sweep)
+                    val pts = o.centerLine.map { map(it.first, it.second) }
+                    pts.zipWithNext().forEach { (a, b) ->
+                        drawLine(P2D.Axis, a, b, 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(28f, 8f, 6f, 8f)))
+                    }
+                }
+            }
             val o = ph?.axisOrigin
             val d = ph?.axisDir
-            if (o != null && d != null && !ph.notTurned && p.segments.isNotEmpty()) {
+            if (o != null && d != null && p.kind == PartKind.REVOLVE && !ph.notTurned && p.segments.isNotEmpty()) {
                 val len = p.totalLength * ph.pxPerMm
                 val a = fit.toCanvas(Pt(o.x - d.x * 4 * ph.pxPerMm, o.y - d.y * 4 * ph.pxPerMm))
                 val b = fit.toCanvas(Pt(o.x + d.x * (len + 4 * ph.pxPerMm), o.y + d.y * (len + 4 * ph.pxPerMm)))
@@ -234,20 +244,32 @@ private fun ResultCard(vm: AppViewModel) {
     Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val sw = p.sweep
+                val isSweep = p.kind == PartKind.SWEEP && sw != null
                 Text(
                     when {
+                        isSweep -> "Curved tube · ${fmt(sw!!.angle.value)}° bend"
                         p.photo?.notTurned == true -> "Not a turned part"
                         p.segments.isEmpty() -> "No outline found"
                         else -> "Turned part · ${p.segments.size} section${if (p.segments.size == 1) "" else "s"}"
                     },
                     fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = P2D.Ink, modifier = Modifier.weight(1f),
                 )
-                if (p.segments.isNotEmpty()) {
+                if (isSweep) {
+                    Text("R${fmt(sw!!.radius.value)} · Ø${fmt(sw.tubeDia.value)}", fontFamily = PlexMono, fontSize = 13.sp, color = P2D.Ok)
+                } else if (p.segments.isNotEmpty()) {
                     Text("Ø${fmt(p.maxDiameter)} × ${fmt(p.totalLength)}", fontFamily = PlexMono, fontSize = 13.sp, color = P2D.Ok)
                 }
             }
             val ph = p.photo
+            val flanges = listOfNotNull(p.sweep?.flangeStart, p.sweep?.flangeEnd).size
             val note = when {
+                p.kind == PartKind.SWEEP && p.sweep != null ->
+                    "Bend radius, angle and width were measured from the photo" +
+                        (if (flanges > 0) ", with $flanges flange${if (flanges == 1) "" else "s"}" else "") +
+                        ". A top photo can't show the cross-section: choose full tube, half tube or U-channel and the wall thickness on the next screen."
+                p.kind == PartKind.SWEEP ->
+                    "No bend was found in the outline. Check the orange outline (Fix outline), or switch back to Revolve."
                 ph?.notTurned == true -> "The outline (orange) was found, but the part isn't round along a straight axis. " +
                     "This version only draws turned parts; curved tubes and boxy parts come next. " +
                     "If the outline is wrong, tap Fix outline; if it is a turned part, try Flip axis."
@@ -262,7 +284,7 @@ private fun ResultCard(vm: AppViewModel) {
 }
 
 @Composable
-private fun KindList(selected: PartKind) {
+private fun KindList(selected: PartKind, onSelect: (PartKind) -> Unit) {
     Card {
         Column {
             PartKind.entries.forEachIndexed { i, k ->
@@ -270,7 +292,7 @@ private fun KindList(selected: PartKind) {
                 Row(
                     Modifier.fillMaxWidth()
                         .background(if (isSel) P2D.SignalTint else Color.Transparent)
-                        .selectable(selected = isSel, enabled = k.available, role = Role.RadioButton, onClick = {})
+                        .selectable(selected = isSel, enabled = k.available, role = Role.RadioButton, onClick = { if (!isSel) onSelect(k) })
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

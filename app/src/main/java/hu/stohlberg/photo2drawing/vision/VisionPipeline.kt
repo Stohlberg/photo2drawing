@@ -1,6 +1,7 @@
 package hu.stohlberg.photo2drawing.vision
 
 import hu.stohlberg.photo2drawing.model.OutlineEdit
+import hu.stohlberg.photo2drawing.model.PartKind
 import hu.stohlberg.photo2drawing.model.Pt
 import hu.stohlberg.photo2drawing.model.ReferenceType
 import org.opencv.core.Mat
@@ -16,7 +17,13 @@ class Analysis(
     val notes: List<String>,
     /** The outline was found but isn't a turned part (not round along a straight axis). */
     val notTurned: Boolean = false,
+    /** The part read as a curved tube (height-corrected), when it is one. */
+    val sweep: MeasuredSweep? = null,
 ) {
+    /** Centre of the bend in rectified-image pixels. */
+    val sweepCenterRectified: Pt?
+        get() = sweep?.let { sw -> silhouette?.toRectified(sw.center) }
+
     /** Profile axis converted to rectified-image pixels. */
     val axisOriginRectified: Pt?
         get() = profile?.let { p -> silhouette?.toRectified(p.axisOrigin) }
@@ -39,6 +46,8 @@ object VisionPipeline {
         cameraDistanceMm: Double? = null,
         /** The user's outline corrections, in full-resolution straightened pixels. */
         edits: List<OutlineEdit> = emptyList(),
+        /** Read the outline as this kind of part; null decides automatically. */
+        kind: PartKind? = null,
     ): Analysis {
         val notes = mutableListOf<String>()
         val corners = manualCorners ?: ReferenceDetector.detect(bgr, reference)
@@ -55,12 +64,26 @@ object VisionPipeline {
         val raw = ProfileExtractor.extract(sil.mask, sil.pxPerMm, swapAxis)
         val profile = if (raw != null && cameraDistanceMm != null) correctForHeight(raw, cameraDistanceMm) else raw
         if (profile == null) notes += "The part's outline was too small to measure."
-        val notTurned = profile != null && !looksTurned(profile)
+        // A bend is tried too: a flat-ended bend is mirror-symmetric about its diagonal, so
+        // symmetry alone would call it turned. Two concentric arcs over a real angle settle it.
+        val rawSweep = if (kind == PartKind.REVOLVE) null else SweepExtractor.extract(sil.mask, sil.pxPerMm)
+        val clearBend = rawSweep != null && SweepExtractor.isBend(rawSweep)
+        if (System.getProperty("p2d.debug") != null) println("DEBUG rawSweep=$rawSweep clear=$clearBend")
+        val notTurned = (profile != null && !looksTurned(profile)) || (kind == null && clearBend)
         // A part that isn't turned is explained on the result card, not as a note.
-        if (!notTurned && profile != null && profile.segments.size > 8) {
+        if (!notTurned && profile != null && profile.segments.size > 8 && kind != PartKind.SWEEP) {
             notes += "The outline looks noisy. Check the sections before you continue."
         }
-        return Analysis(corners, rect, sil, profile, notes, notTurned)
+        // Clearly not turned and a reasonable bend: that's a curved tube even if its fit isn't
+        // textbook-clean (real tubes aren't perfect circles).
+        val sweep = rawSweep
+            ?.takeIf { kind == PartKind.SWEEP || clearBend || (notTurned && it.angleDeg >= 25.0) }
+            ?.takeIf { it.fitErrorMm < MAX_SWEEP_FIT_ERROR_MM }
+            ?.let { sw -> if (cameraDistanceMm != null) sw.scaled(heightFactor(sw.maxWidthMm, cameraDistanceMm)) else sw }
+        if (kind == PartKind.SWEEP && sweep == null) {
+            notes += "No bend was found in the outline. A curved tube needs to lie flat, its whole bend visible from above."
+        }
+        return Analysis(corners, rect, sil, profile, notes, notTurned, sweep)
     }
 
     /**
@@ -102,5 +125,6 @@ object VisionPipeline {
     fun looksTurned(p: Profile): Boolean = p.asymmetry < MAX_TURNED_ASYMMETRY && p.segments.size <= MAX_TURNED_SECTIONS
 
     private const val MAX_TURNED_ASYMMETRY = 0.010
+    private const val MAX_SWEEP_FIT_ERROR_MM = 1.5
     private const val MAX_TURNED_SECTIONS = 10
 }

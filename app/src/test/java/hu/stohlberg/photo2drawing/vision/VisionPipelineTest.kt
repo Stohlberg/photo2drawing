@@ -78,6 +78,21 @@ class VisionPipelineTest {
         return photo
     }
 
+    /** A flat-ended bend (annular sector): centre-line radius [r], width [w], image angles in degrees. */
+    private fun drawBend(img: Mat, cxMm: Double, cyMm: Double, r: Double, w: Double, fromDeg: Double, toDeg: Double, colour: Scalar) {
+        val pts = ArrayList<Point>()
+        val n = 180
+        for (i in 0..n) {
+            val a = Math.toRadians(fromDeg + (toDeg - fromDeg) * i / n)
+            pts += Point(mm(cxMm + (r + w / 2) * Math.cos(a)), mm(cyMm + (r + w / 2) * Math.sin(a)))
+        }
+        for (i in n downTo 0) {
+            val a = Math.toRadians(fromDeg + (toDeg - fromDeg) * i / n)
+            pts += Point(mm(cxMm + (r - w / 2) * Math.cos(a)), mm(cyMm + (r - w / 2) * Math.sin(a)))
+        }
+        Imgproc.fillPoly(img, listOf(org.opencv.core.MatOfPoint(*pts.toTypedArray())), colour)
+    }
+
     /** Writes the intermediate images when P2D_DEBUG_DIR is set, for looking at failures. */
     private fun dump(name: String, photo: Mat, a: Analysis) {
         val dir = System.getenv("P2D_DEBUG_DIR") ?: return
@@ -110,7 +125,7 @@ class VisionPipelineTest {
         assertNotNull("profile measured: ${result.notes}", profile)
         profile!!
         val s = profile.segments
-        println("bushing asymmetry: ${profile.asymmetry}")
+        println("bushing asymmetry: ${profile.asymmetry} sweep=${result.sweep}")
         assertEquals("sections: $s", 2, s.size)
         assertEquals("$s", 4.0, s[0].lengthMm, 0.5)
         assertEquals("$s", 32.0, s[0].dStartMm, 0.5)
@@ -156,13 +171,49 @@ class VisionPipelineTest {
     fun curvedElbowIsNotMistakenForATurnedPart() {
         // A quarter-circle tube seen from above (centre-line radius 40 mm, 24 mm wide), yellow.
         val photo = renderScene(emptyList(), tilt = 0.06) { world ->
-            Imgproc.ellipse(world, Point(mm(200.0), mm(150.0)), Size(mm(40.0), mm(40.0)), 0.0, 270.0, 360.0,
-                Scalar(40.0, 190.0, 235.0), mm(24.0).toInt())
+            drawBend(world, 200.0, 150.0, 40.0, 24.0, 270.0, 360.0, Scalar(40.0, 190.0, 235.0))
         }
         val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
         dump("elbow", photo, result)
         assertNotNull("outline found: ${result.notes}", result.silhouette)
         org.junit.Assert.assertTrue("asymmetry ${result.profile?.asymmetry}, ${result.profile?.segments?.size} sections", result.notTurned)
+        val sw = result.sweep
+        assertNotNull("bend measured", sw)
+        sw!!
+        println("plain bend: $sw")
+        assertEquals("$sw", 40.0, sw.radiusMm, 0.8)
+        assertEquals("$sw", 24.0, sw.tubeDiaMm, 1.0) // the rendered test scene itself comes out ~0.9 mm wide
+        assertEquals("$sw", 90.0, sw.angleDeg, 3.0)
+        result.release()
+        photo.release()
+    }
+
+    @Test
+    fun flangedBendIsMeasured() {
+        // Quarter bend R40 × 24 wide, with a Ø40 × 4 flange across each end.
+        val colour = Scalar(40.0, 190.0, 235.0)
+        val photo = renderScene(emptyList(), tilt = 0.06) { world ->
+            drawBend(world, 200.0, 150.0, 40.0, 24.0, 270.0, 360.0, colour)
+            // End at the right (240, 150): the tube leaves downwards, flange below it.
+            Imgproc.rectangle(world, Point(mm(220.0), mm(150.0)), Point(mm(260.0), mm(154.0)), colour, -1)
+            // End at the top (200, 110): the tube leaves to the left, flange left of it.
+            Imgproc.rectangle(world, Point(mm(196.0), mm(90.0)), Point(mm(200.0), mm(130.0)), colour, -1)
+        }
+        val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        dump("flanged-bend", photo, result)
+        val sw = result.sweep
+        assertNotNull("bend measured: ${result.notes}", sw)
+        sw!!
+        println("flanged bend: $sw")
+        assertEquals("$sw", 40.0, sw.radiusMm, 0.8)
+        assertEquals("$sw", 24.0, sw.tubeDiaMm, 1.0) // the rendered test scene itself comes out ~0.9 mm wide
+        assertEquals("$sw", 90.0, sw.angleDeg, 4.0)
+        for (e in listOf(sw.start, sw.end)) {
+            assertNotNull("$sw", e)
+            org.junit.Assert.assertTrue("$sw", e!!.isFlange)
+            assertEquals("$sw", 40.0, e.widthMm, 1.0)
+            assertEquals("$sw", 4.0, e.lengthMm, 0.8)
+        }
         result.release()
         photo.release()
     }

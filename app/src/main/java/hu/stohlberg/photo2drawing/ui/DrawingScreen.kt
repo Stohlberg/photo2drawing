@@ -111,7 +111,10 @@ fun DrawingScreen(vm: AppViewModel) {
         ) {
             when (tab) {
                 DrawingTab.SHEET -> if (sheet != null) ZoomableSheet { mm, canvas -> renderer.draw(canvas, sheet, mm) }
-                DrawingTab.PROFILE -> ProfilePreview(p)
+                DrawingTab.PROFILE -> if (p.kind == hu.stohlberg.photo2drawing.model.PartKind.SWEEP) {
+                    val kit = remember(p) { runCatching { hu.stohlberg.photo2drawing.drawing.SweepDrawing.pathAndProfile(p) }.getOrNull() }
+                    if (kit != null) FitSheet(kit) { mm, canvas -> renderer.draw(canvas, kit, mm) }
+                } else ProfilePreview(p)
                 DrawingTab.PHOTO -> PhotoPreview(vm, p)
             }
         }
@@ -153,7 +156,9 @@ fun DrawingScreen(vm: AppViewModel) {
                     Text("Add the photo as a second PDF page", fontSize = 14.sp, color = P2D.Body)
                 }
             }
-            Text("For a 3D print: open the DXF profile in Fusion 360, FreeCAD or Onshape and Revolve it around the axis.",
+            Text(if (p.kind == hu.stohlberg.photo2drawing.model.PartKind.SWEEP)
+                "For a 3D print: open the DXF in Fusion 360, FreeCAD or Onshape, stand the profile square to the path's start and Sweep it; add the flanges by extruding their outline."
+                else "For a 3D print: open the DXF profile in Fusion 360, FreeCAD or Onshape and Revolve it around the axis.",
                 fontSize = 13.sp, color = P2D.Muted, lineHeight = 18.sp)
         }
 
@@ -215,6 +220,19 @@ private fun ZoomableSheet(draw: (Float, android.graphics.Canvas) -> Unit) {
     }
 }
 
+/** A sheet of any size fitted into the box (for the curved tube's path and profile). */
+@Composable
+private fun FitSheet(sheet: hu.stohlberg.photo2drawing.drawing.Sheet, draw: (Float, android.graphics.Canvas) -> Unit) {
+    Canvas(Modifier.fillMaxSize()) {
+        val mm = minOf(size.width / sheet.width.toFloat(), size.height / sheet.height.toFloat())
+        val c = drawContext.canvas.nativeCanvas
+        c.save()
+        c.translate((size.width - sheet.width.toFloat() * mm) / 2, (size.height - sheet.height.toFloat() * mm) / 2)
+        draw(mm, c)
+        c.restore()
+    }
+}
+
 @Composable
 private fun ProfilePreview(p: hu.stohlberg.photo2drawing.model.Part) {
     Canvas(Modifier.fillMaxSize()) {
@@ -245,7 +263,12 @@ private fun PhotoPreview(vm: AppViewModel, p: hu.stohlberg.photo2drawing.model.P
     } else {
         val image = remember(bmp) { bmp.asImageBitmap() }
         FittedImage(image, Modifier.fillMaxSize()) { fit ->
-            photoMapper(p, fit)?.let { drawPartOutline(p, it, P2D.Signal, 2.dp.toPx()) }
+            val tube = p.sweep
+            if (p.kind == hu.stohlberg.photo2drawing.model.PartKind.SWEEP && tube != null) {
+                sweepPhotoMap(p, fit)?.let { drawSweepOutline(hu.stohlberg.photo2drawing.drawing.SweepDrawing.outline(tube), it, P2D.Signal, 2.dp.toPx()) }
+            } else {
+                photoMapper(p, fit)?.let { drawPartOutline(p, it, P2D.Signal, 2.dp.toPx()) }
+            }
         }
     }
 }

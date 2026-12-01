@@ -44,6 +44,13 @@ class ScreenshotTest {
         repo.save(Part("knob", "Volume knob", updatedAt = now - 86_400_000L * 3,
             segments = listOf(Segment(Dim(6.0), Dim(10.0)), Segment(Dim(12.0), Dim(24.0), Dim(18.0)), Segment(Dim(30.0), Dim(18.0))),
             bore = Bore(Dim(6.0), Dim(15.0))))
+        repo.save(Part("ubend", "Track U-bend", updatedAt = now - 3_600_000L, kind = hu.stohlberg.photo2drawing.model.PartKind.SWEEP,
+            sweep = hu.stohlberg.photo2drawing.model.SweepSpec(
+                radius = Dim(39.7, measured = 39.74), angle = Dim(165.5, measured = 165.47), tubeDia = Dim(39.7, measured = 39.72), wall = Dim(2.5),
+                shape = hu.stohlberg.photo2drawing.model.TubeShape.HALF,
+                flangeStart = hu.stohlberg.photo2drawing.model.Flange(Dim(48.6, measured = 48.59), Dim(3.5, measured = 3.5)),
+                flangeEnd = hu.stohlberg.photo2drawing.model.Flange(Dim(46.4, measured = 46.44), Dim(8.0, measured = 8.0)),
+            )))
         repo.save(Part("pin", "Axle pin", updatedAt = now - 86_400_000L * 9, segments = listOf(Segment(Dim(40.0), Dim(5.0)))))
         return AppViewModel(app)
     }
@@ -127,5 +134,19 @@ class ScreenshotTest {
         vm.strokeMove(hu.stohlberg.photo2drawing.model.Pt(220.0, 280.0))
         vm.strokeEnd()
         shot("2-detect-fix-outline", vm)
+    }
+
+    @Test
+    fun curvedTubeDimensions() {
+        val vm = seed()
+        vm.openPart("ubend"); vm.openDimensions("ubend")
+        shot("6-tube-dimensions", vm)
+    }
+
+    @Test
+    fun curvedTubeDrawing() {
+        val vm = seed()
+        vm.openPart("ubend")
+        shot("7-tube-drawing", vm)
     }
 }

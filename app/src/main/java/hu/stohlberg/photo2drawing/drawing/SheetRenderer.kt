@@ -40,6 +40,11 @@ class SheetRenderer(context: Context) {
                 when (e) {
                     is Line -> canvas.drawLine((e.x1 * mm).toFloat(), (e.y1 * mm).toFloat(), (e.x2 * mm).toFloat(), (e.y2 * mm).toFloat(), stroke)
                     is Circle -> canvas.drawCircle((e.cx * mm).toFloat(), (e.cy * mm).toFloat(), (e.r * mm).toFloat(), stroke)
+                    is Arc -> {
+                        val oval = RectF(((e.cx - e.r) * mm).toFloat(), ((e.cy - e.r) * mm).toFloat(), ((e.cx + e.r) * mm).toFloat(), ((e.cy + e.r) * mm).toFloat())
+                        // Android measures angles clockwise (y down): counter-clockwise on paper is negative.
+                        canvas.drawArc(oval, (-e.startDeg).toFloat(), (-e.spanDeg).toFloat(), false, stroke)
+                    }
                     is Solid -> {
                         val p = Path()
                         e.points.forEachIndexed { i, (x, y) ->

@@ -21,6 +21,10 @@ object DxfWriter {
                 .num(11, e.x2).num(21, flip(e.y2)).num(31, 0.0)
             is Circle -> out.pair(0, "CIRCLE").pair(8, e.layer.dxfName)
                 .num(10, e.cx).num(20, flip(e.cy)).num(30, 0.0).num(40, e.r)
+            // Paper angles are already counter-clockwise with y up, as DXF expects.
+            is Arc -> out.pair(0, "ARC").pair(8, e.layer.dxfName)
+                .num(10, e.cx).num(20, flip(e.cy)).num(30, 0.0).num(40, e.r)
+                .num(50, e.startDeg).num(51, e.startDeg + e.spanDeg)
             is Solid -> {
                 // SOLID takes four corners; a triangle repeats the last one.
                 val p = e.points + e.points.last()

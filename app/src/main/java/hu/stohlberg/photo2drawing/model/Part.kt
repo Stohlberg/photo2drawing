@@ -4,11 +4,11 @@ import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-/** How the solid is built from the drawing. Only [REVOLVE] is available in this version. */
+/** How the solid is built from the drawing. */
 @Serializable
 enum class PartKind(val label: String, val hint: String, val available: Boolean) {
     REVOLVE("Revolve", "Turned parts", true),
-    SWEEP("Sweep", "Curved tubes", false),
+    SWEEP("Sweep", "Curved tubes", true),
     BOX("Box", "2–3 views", false),
 }
 
@@ -45,6 +45,40 @@ data class Bore(
     val depth: Dim? = null,
     val fromRight: Boolean = false,
 )
+
+/** Cross-section of a curved tube. Half tubes and U-channels are open on the top. */
+@Serializable
+enum class TubeShape(val label: String) {
+    FULL("Full tube"),
+    HALF("Half tube"),
+    U("U-channel"),
+}
+
+/** A flange at one end of a curved tube: a plate across the tube's end. */
+@Serializable
+data class Flange(val diameter: Dim, val thickness: Dim)
+
+/**
+ * A curved tube: a cross-section swept along a path of an optional straight piece, a bend of
+ * [radius] (to the tube's centre line) through [angle] degrees, and another optional straight
+ * piece. Flanges sit beyond the path's ends.
+ */
+@Serializable
+data class SweepSpec(
+    val radius: Dim,
+    val angle: Dim,
+    /** Outside diameter of the tube; for a U-channel, its outside width. */
+    val tubeDia: Dim,
+    val wall: Dim = Dim(2.0),
+    val shape: TubeShape = TubeShape.FULL,
+    val straightStart: Dim? = null,
+    val straightEnd: Dim? = null,
+    val flangeStart: Flange? = null,
+    val flangeEnd: Flange? = null,
+) {
+    /** Widest feature across the path: the tube or a flange. */
+    val maxWidth: Double get() = listOfNotNull(tubeDia.value, flangeStart?.diameter?.value, flangeEnd?.diameter?.value).max()
+}
 
 @Serializable
 enum class ReferenceType(val label: String, val longMm: Double, val shortMm: Double) {
@@ -92,6 +126,14 @@ data class PhotoInfo(
     val rectifiedScale: Double = 1.0,
     /** The user's corrections to the automatic outline, applied in order. */
     val edits: List<OutlineEdit> = emptyList(),
+    /** Curved tube: centre of the bend in rectified pixels. */
+    val sweepCenter: Pt? = null,
+    /** Curved tube: image angle (radians, y down) of the bend's start. */
+    val sweepStartAngle: Double = 0.0,
+    /** Curved tube: +1 when the bend runs towards increasing image angles, else -1. */
+    val sweepDir: Int = 1,
+    /** The user picked the kind of part (Revolve / Sweep) instead of leaving it to the app. */
+    val kindChosen: Boolean = false,
 )
 
 @Serializable
@@ -106,14 +148,18 @@ data class Part(
     val segments: List<Segment> = emptyList(),
     val bore: Bore? = null,
     val photo: PhotoInfo? = null,
+    val sweep: SweepSpec? = null,
 ) {
+    /** Whether there is anything to draw yet. */
+    val hasShape: Boolean get() = if (kind == PartKind.SWEEP) sweep != null else segments.isNotEmpty()
+
     val totalLength: Double get() = segments.sumOf { it.length.value }
     val maxDiameter: Double get() = segments.maxOfOrNull { it.maxDiameter } ?: 0.0
     val boreLength: Double get() = bore?.let { b -> b.depth?.value?.coerceAtMost(totalLength) ?: totalLength } ?: 0.0
     val isThroughBore: Boolean get() = bore != null && (bore.depth == null || bore.depth.value >= totalLength - 1e-6)
 
     /** Problems that make the drawing impossible or misleading, in plain words. */
-    fun problems(): List<String> = buildList {
+    fun problems(): List<String> = if (kind == PartKind.SWEEP) sweepProblems() else buildList {
         if (segments.isEmpty()) add("The part has no sections yet.")
         segments.forEachIndexed { i, s ->
             if (s.length.value <= 0) add("Section ${i + 1} needs a length above 0.")
@@ -125,6 +171,22 @@ data class Part(
             if (tightest > 0 && b.diameter.value >= tightest) {
                 add("The bore (Ø${fmt(b.diameter.value)}) is as wide as the part (Ø${fmt(tightest)}).")
             }
+        }
+    }
+
+    private fun sweepProblems(): List<String> = buildList {
+        val sw = sweep
+        if (sw == null) {
+            add("The tube has no sizes yet.")
+            return@buildList
+        }
+        if (sw.tubeDia.value <= 0) add("The tube needs a diameter above 0.")
+        if (sw.angle.value <= 0 || sw.angle.value > 359) add("The bend angle must be between 0° and 359°.")
+        if (sw.radius.value < sw.tubeDia.value / 2) add("The bend radius must be at least half the tube diameter.")
+        if (sw.wall.value <= 0 || sw.wall.value * 2 >= sw.tubeDia.value) add("The wall must be thinner than half the tube diameter.")
+        listOfNotNull(sw.flangeStart, sw.flangeEnd).forEach { f ->
+            if (f.thickness.value <= 0) add("A flange needs a thickness above 0.")
+            if (f.diameter.value < sw.tubeDia.value) add("A flange must be at least as wide as the tube.")
         }
     }
 
@@ -151,12 +213,27 @@ sealed interface DimRef {
     data class SegDiaEnd(val index: Int) : DimRef
     data object BoreDia : DimRef
     data object BoreDepth : DimRef
+    data object BendRadius : DimRef
+    data object BendAngle : DimRef
+    data object TubeDia : DimRef
+    data object TubeWall : DimRef
+    data class Straight(val atStart: Boolean) : DimRef
+    data class FlangeDia(val atStart: Boolean) : DimRef
+    data class FlangeThickness(val atStart: Boolean) : DimRef
 }
 
-data class DimItem(val tag: String, val ref: DimRef, val label: String, val dim: Dim, val isDiameter: Boolean)
+/** What a number means, for how it is written: "20", "Ø20", "R20" or "90°". */
+enum class DimKind(val prefix: String, val suffix: String) {
+    LENGTH("", ""), DIAMETER("Ø", ""), RADIUS("R", ""), ANGLE("", "°"),
+}
+
+data class DimItem(val tag: String, val ref: DimRef, val label: String, val dim: Dim, val kind: DimKind) {
+    val isDiameter: Boolean get() = kind == DimKind.DIAMETER
+}
 
 /** Every editable dimension of the part, tagged A, B, C… in a stable order. */
 fun Part.dimensionItems(): List<DimItem> {
+    if (kind == PartKind.SWEEP) return sweepItems()
     val items = mutableListOf<Triple<DimRef, String, Pair<Dim, Boolean>>>()
     val single = segments.size == 1
     segments.forEachIndexed { i, s ->
@@ -173,6 +250,29 @@ fun Part.dimensionItems(): List<DimItem> {
         items += Triple(DimRef.BoreDia, "Bore Ø", b.diameter to true)
         b.depth?.let { items += Triple(DimRef.BoreDepth, "Bore depth", it to false) }
     }
+    return items.mapIndexed { idx, (ref, label, pair) ->
+        DimItem(tagFor(idx), ref, label, pair.first, if (pair.second) DimKind.DIAMETER else DimKind.LENGTH)
+    }
+}
+
+private fun Part.sweepItems(): List<DimItem> {
+    val sw = sweep ?: return emptyList()
+    val items = mutableListOf<Triple<DimRef, String, Pair<Dim, DimKind>>>()
+    items += Triple(DimRef.BendRadius, "Bend radius (centre line)", sw.radius to DimKind.RADIUS)
+    items += Triple(DimRef.BendAngle, "Bend angle", sw.angle to DimKind.ANGLE)
+    items += Triple(DimRef.TubeDia, if (sw.shape == TubeShape.U) "Channel width" else "Tube Ø", sw.tubeDia to
+        (if (sw.shape == TubeShape.U) DimKind.LENGTH else DimKind.DIAMETER))
+    items += Triple(DimRef.TubeWall, "Wall thickness", sw.wall to DimKind.LENGTH)
+    sw.straightStart?.let { items += Triple(DimRef.Straight(true), "Straight at start", it to DimKind.LENGTH) }
+    sw.straightEnd?.let { items += Triple(DimRef.Straight(false), "Straight at end", it to DimKind.LENGTH) }
+    sw.flangeStart?.let {
+        items += Triple(DimRef.FlangeDia(true), "Start flange Ø", it.diameter to DimKind.DIAMETER)
+        items += Triple(DimRef.FlangeThickness(true), "Start flange thickness", it.thickness to DimKind.LENGTH)
+    }
+    sw.flangeEnd?.let {
+        items += Triple(DimRef.FlangeDia(false), "End flange Ø", it.diameter to DimKind.DIAMETER)
+        items += Triple(DimRef.FlangeThickness(false), "End flange thickness", it.thickness to DimKind.LENGTH)
+    }
     return items.mapIndexed { idx, (ref, label, pair) -> DimItem(tagFor(idx), ref, label, pair.first, pair.second) }
 }
 
@@ -184,6 +284,17 @@ fun Part.withDim(ref: DimRef, dim: Dim): Part = when (ref) {
     is DimRef.SegDiaEnd -> copy(segments = segments.replaceAt(ref.index) { it.copy(dEnd = dim) })
     DimRef.BoreDia -> copy(bore = bore?.copy(diameter = dim))
     DimRef.BoreDepth -> copy(bore = bore?.copy(depth = dim))
+    DimRef.BendRadius -> copy(sweep = sweep?.copy(radius = dim))
+    DimRef.BendAngle -> copy(sweep = sweep?.copy(angle = dim))
+    DimRef.TubeDia -> copy(sweep = sweep?.copy(tubeDia = dim))
+    DimRef.TubeWall -> copy(sweep = sweep?.copy(wall = dim))
+    is DimRef.Straight -> copy(sweep = sweep?.let { if (ref.atStart) it.copy(straightStart = dim) else it.copy(straightEnd = dim) })
+    is DimRef.FlangeDia -> copy(sweep = sweep?.let { sw ->
+        if (ref.atStart) sw.copy(flangeStart = sw.flangeStart?.copy(diameter = dim)) else sw.copy(flangeEnd = sw.flangeEnd?.copy(diameter = dim))
+    })
+    is DimRef.FlangeThickness -> copy(sweep = sweep?.let { sw ->
+        if (ref.atStart) sw.copy(flangeStart = sw.flangeStart?.copy(thickness = dim)) else sw.copy(flangeEnd = sw.flangeEnd?.copy(thickness = dim))
+    })
 }
 
 private inline fun <T> List<T>.replaceAt(i: Int, f: (T) -> T): List<T> =
@@ -206,9 +317,12 @@ fun fmt(mm: Double): String {
 fun fmt2(mm: Double): String = String.format(java.util.Locale.US, "%.2f", mm)
 
 /** Text of a dimension on the drawing, e.g. "Ø20 ±0.1". */
-fun dimText(dim: Dim, diameter: Boolean): String {
-    val base = (if (diameter) "Ø" else "") + fmt(dim.value)
-    return dim.tol?.let { "$base ±${fmt(it)}" } ?: base
+fun dimText(dim: Dim, diameter: Boolean): String = dimText(dim, if (diameter) DimKind.DIAMETER else DimKind.LENGTH)
+
+/** Text of a dimension on the drawing: "Ø20 ±0.1", "R60", "90°". */
+fun dimText(dim: Dim, kind: DimKind): String {
+    val base = kind.prefix + fmt(dim.value) + kind.suffix
+    return dim.tol?.let { "$base ±${fmt(it)}${kind.suffix}" } ?: base
 }
 
 /**

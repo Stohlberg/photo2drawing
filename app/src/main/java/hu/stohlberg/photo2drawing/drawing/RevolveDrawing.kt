@@ -412,35 +412,6 @@ object RevolveDrawing {
 
         // ---------- frame ----------
 
-        fun frameAndTitle(t: TitleInfo, scale: Double) {
-            val l = 10.0
-            val top = 10.0
-            val r = A4_W - 10
-            val bot = A4_H - 10
-            line(l, top, r, top, Layer.FRAME); line(r, top, r, bot, Layer.FRAME)
-            line(r, bot, l, bot, Layer.FRAME); line(l, bot, l, top, Layer.FRAME)
-
-            val bx = r - 110
-            val by = bot - 32
-            line(bx, by, r, by, Layer.FRAME); line(bx, by, bx, bot, Layer.FRAME)
-            line(bx, by + 12, r, by + 12, Layer.THIN)
-            line(bx, by + 22, r, by + 22, Layer.THIN)
-            line(bx + 45, by + 12, bx + 45, bot, Layer.THIN)
-            line(bx + 78, by + 12, bx + 78, bot, Layer.THIN)
-
-            text(bx + 3, by + 6.5, t.name.uppercase(), h = 5.0, align = HAlign.START, bold = true)
-            fun field(x: Double, y: Double, label: String, value: String) {
-                text(x, y + 2.8, label, h = 2.2, align = HAlign.START, layer = Layer.THIN)
-                text(x, y + 7.0, value, h = 3.2, align = HAlign.START)
-            }
-            field(bx + 3, by + 12, "MATERIAL", t.material.ifBlank { "—" })
-            field(bx + 48, by + 12, "SCALE", scaleLabel(scale))
-            field(bx + 81, by + 12, "UNITS", "mm")
-            field(bx + 3, by + 22, "GENERAL TOL.", t.generalTolerance.ifBlank { "—" })
-            field(bx + 48, by + 22, "DATE", t.date)
-            field(bx + 81, by + 22, "SHEET", "1 / 1")
-            text(l + 3, bot - 3, "Photo2Drawing · dimensions in mm · first measured from a photo, check before use",
-                h = 2.2, align = HAlign.START, layer = Layer.THIN)
-        }
+        fun frameAndTitle(t: TitleInfo, scale: Double) = DrawKit(entities).frameAndTitle(t, scale)
     }
 }

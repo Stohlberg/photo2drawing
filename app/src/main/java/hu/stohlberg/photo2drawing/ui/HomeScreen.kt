@@ -149,19 +149,28 @@ private fun PartCard(p: Part, onOpen: () -> Unit, onLongPress: () -> Unit) {
         Box(Modifier.fillMaxWidth().height(118.dp)) {
             Canvas(Modifier.fillMaxSize()) {
                 drawGraphPaper(12.dp.toPx())
-                if (p.segments.isNotEmpty()) {
+                val sw = p.sweep
+                if (p.kind == hu.stohlberg.photo2drawing.model.PartKind.SWEEP && sw != null) {
+                    val o = hu.stohlberg.photo2drawing.drawing.SweepDrawing.outline(sw)
+                    drawSweepOutline(o, sweepSchematicMap(o, Rect(0f, 0f, size.width, size.height), 14.dp.toPx()), P2D.Ink, 1.5.dp.toPx())
+                } else if (p.segments.isNotEmpty()) {
                     val m = schematicMapper(p, Rect(0f, 0f, size.width, size.height), 18.dp.toPx())
                     drawPartOutline(p, m, P2D.Ink, 1.5.dp.toPx(), showAxis = true)
                 }
             }
-            if (p.problems().isNotEmpty() || p.segments.isEmpty()) {
+            if (p.problems().isNotEmpty() || !p.hasShape) {
                 Text("Draft", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = P2D.SignalDark,
                     modifier = Modifier.padding(8.dp).clip(RoundedCornerShape(6.dp)).background(P2D.SignalTint).padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(p.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = P2D.Ink, maxLines = 1)
-            val size = if (p.segments.isEmpty()) "No sizes yet" else "Ø${fmt(p.maxDiameter)} × ${fmt(p.totalLength)}"
+            val sw = p.sweep
+            val size = when {
+                p.kind == hu.stohlberg.photo2drawing.model.PartKind.SWEEP && sw != null -> "R${fmt(sw.radius.value)} · ${fmt(sw.angle.value)}°"
+                p.segments.isEmpty() -> "No sizes yet"
+                else -> "Ø${fmt(p.maxDiameter)} × ${fmt(p.totalLength)}"
+            }
             Text("$size · ${shortDate(p.updatedAt)}", fontSize = 12.sp, color = P2D.Muted, maxLines = 1)
         }
     }
@@ -261,7 +270,7 @@ private fun NewPartSheet(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.Edit, contentDescription = null, tint = P2D.Muted, modifier = Modifier.size(16.dp))
-            Text("This version draws turned parts (shafts, knobs, bushings). Curved and boxy parts come next.",
+            Text("Draws turned parts (shafts, knobs, bushings) and curved tubes (bends, track pieces). Boxy parts come next.",
                 fontSize = 12.sp, color = P2D.Muted)
         }
     }

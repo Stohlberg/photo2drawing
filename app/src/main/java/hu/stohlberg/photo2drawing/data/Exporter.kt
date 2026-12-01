@@ -10,13 +10,16 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
+import hu.stohlberg.photo2drawing.drawing.Drawings
 import hu.stohlberg.photo2drawing.drawing.DxfWriter
+import hu.stohlberg.photo2drawing.drawing.SweepDrawing
 import hu.stohlberg.photo2drawing.drawing.RevolveDrawing
 import hu.stohlberg.photo2drawing.drawing.Sheet
 import hu.stohlberg.photo2drawing.drawing.SheetRenderer
 import hu.stohlberg.photo2drawing.drawing.SvgWriter
 import hu.stohlberg.photo2drawing.drawing.TitleInfo
 import hu.stohlberg.photo2drawing.model.Part
+import hu.stohlberg.photo2drawing.model.PartKind
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,7 +34,7 @@ enum class ExportFormat(val label: String, val hint: String, val ext: String, va
 
 /** What the DXF contains. */
 enum class DxfContent(val label: String, val hint: String) {
-    PROFILE("Profile 1:1", "The half outline and the axis: revolve it in CAD to get the solid."),
+    PROFILE("Profile 1:1", "Turned part: the half outline and the axis, to Revolve in CAD. Curved tube: the path and the cross-section, to Sweep."),
     VIEWS("All views 1:1", "Both views with dimensions at true size."),
     SHEET("Sheet", "The whole drawing sheet, as printed."),
 }
@@ -53,7 +56,7 @@ class Exporter(private val context: Context, private val repo: PartRepository) {
         date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(part.updatedAt)),
     )
 
-    fun sheet(part: Part): Sheet = RevolveDrawing.sheet(part, titleInfo(part))
+    fun sheet(part: Part): Sheet = Drawings.sheet(part, titleInfo(part))
 
     /** Writes the chosen files into a fresh cache folder and returns them. */
     fun export(part: Part, options: ExportOptions): List<File> {
@@ -66,8 +69,9 @@ class Exporter(private val context: Context, private val repo: PartRepository) {
                 ExportFormat.PDF -> writePdf(part, sheet, file, options.photoPage)
                 ExportFormat.DXF -> file.writeText(
                     when (options.dxfContent) {
-                        DxfContent.PROFILE -> DxfWriter.profile(RevolveDrawing.halfProfile(part), part.totalLength)
-                        DxfContent.VIEWS -> DxfWriter.sheet(RevolveDrawing.trueSize(part))
+                        DxfContent.PROFILE -> if (part.kind == PartKind.SWEEP) DxfWriter.sheet(SweepDrawing.pathAndProfile(part))
+                            else DxfWriter.profile(RevolveDrawing.halfProfile(part), part.totalLength)
+                        DxfContent.VIEWS -> DxfWriter.sheet(Drawings.trueSize(part))
                         DxfContent.SHEET -> DxfWriter.sheet(sheet)
                     },
                 )

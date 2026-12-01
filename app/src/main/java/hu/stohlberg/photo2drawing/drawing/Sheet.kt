@@ -23,6 +23,10 @@ enum class Layer(val dxfName: String, val dxfColor: Int, val widthMm: Double, va
     HATCH("HATCH", 8, 0.18, null),
     DIM("DIMENSIONS", 3, 0.25, null),
     TEXT("TEXT", 7, 0.25, null),
+    /** Sweep path for CAD (the line the profile follows). */
+    PATH("PATH", 1, 0.35, null),
+    /** Cross-section and flange outlines for CAD. */
+    PROFILE("PROFILE", 7, 0.5, null),
 }
 
 enum class HAlign { START, CENTER, END }
@@ -34,6 +38,16 @@ sealed interface Entity {
 data class Line(val x1: Double, val y1: Double, val x2: Double, val y2: Double, override val layer: Layer) : Entity
 
 data class Circle(val cx: Double, val cy: Double, val r: Double, override val layer: Layer) : Entity
+
+/**
+ * Circular arc, counter-clockwise from [startDeg] to [endDeg] as seen on the paper (angles as in
+ * mathematics and DXF: 0 = right, 90 = up). The point at angle a is (cx + r·cos a, cy − r·sin a)
+ * because paper y points down.
+ */
+data class Arc(val cx: Double, val cy: Double, val r: Double, val startDeg: Double, val endDeg: Double, override val layer: Layer) : Entity {
+    /** Angular span in degrees, 0 < span ≤ 360. */
+    val spanDeg: Double get() = ((endDeg - startDeg) % 360.0 + 360.0) % 360.0
+}
 
 /**
  * Text whose anchor is at the vertical middle of the letters. [rotation] is in degrees,

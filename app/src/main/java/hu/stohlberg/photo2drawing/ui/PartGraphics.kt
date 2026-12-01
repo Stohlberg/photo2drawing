@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import hu.stohlberg.photo2drawing.drawing.SweepDrawing
 import hu.stohlberg.photo2drawing.model.DimItem
 import hu.stohlberg.photo2drawing.model.DimRef
 import hu.stohlberg.photo2drawing.model.Part
@@ -113,6 +114,7 @@ fun tagPositions(part: Part, items: List<DimItem>, m: PartMapper, gapPx: Float):
             is DimRef.SegLength -> push(m.map((bounds[ref.index] + bounds[ref.index + 1]) / 2, -rMax), 1.6f * -1f)
             DimRef.BoreDia -> m.map(part.totalLength * 0.5, 0.0)
             DimRef.BoreDepth -> push(m.map(part.boreLength / 2, rMax), 2.6f)
+            else -> continue // curved-tube tags are placed by sweepTagPositions
         }
     }
     return out
@@ -140,3 +142,58 @@ fun DrawScope.drawGraphPaper(step: Float) {
     var y = 0f
     while (y < size.height) { drawLine(P2D.Grid, Offset(0f, y), Offset(size.width, y), 1f); y += step }
 }
+
+// ---------- curved tubes ----------
+
+/** Maps model millimetres of a curved tube (y up, bend centre at the origin) onto the canvas. */
+typealias SweepMap = (Double, Double) -> Offset
+
+/**
+ * Onto the straightened photo: the model's bend starts at angle 180° and turns clockwise; on the
+ * photo it starts at [PhotoInfo.sweepStartAngle] and runs towards increasing image angles when
+ * sweepDir is +1. That is a rotation (plus a mirror for +1) about the bend's centre.
+ */
+fun sweepPhotoMap(part: Part, fit: ImageFit): SweepMap? {
+    val ph = part.photo ?: return null
+    val c = ph.sweepCenter ?: return null
+    val ppm = ph.pxPerMm
+    return if (ph.sweepDir >= 0) {
+        val k = ph.sweepStartAngle + Math.PI
+        val ck = kotlin.math.cos(k)
+        val sk = kotlin.math.sin(k)
+        val map: SweepMap = { x, y -> fit.toCanvas(Pt(c.x + ppm * (ck * x + sk * y), c.y + ppm * (sk * x - ck * y))) }
+        map
+    } else {
+        val k = ph.sweepStartAngle - Math.PI
+        val ck = kotlin.math.cos(k)
+        val sk = kotlin.math.sin(k)
+        val map: SweepMap = { x, y -> fit.toCanvas(Pt(c.x + ppm * (ck * x - sk * y), c.y + ppm * (sk * x + ck * y))) }
+        map
+    }
+}
+
+/** Fits the tube into [box] for parts without a photo and for thumbnails (y up on screen). */
+fun sweepSchematicMap(o: SweepDrawing.Outline, box: Rect, margin: Float): SweepMap {
+    val w = max(o.maxX - o.minX, 1.0)
+    val h = max(o.maxY - o.minY, 1.0)
+    val s = min((box.width - 2 * margin) / w, (box.height - 2 * margin) / h).toFloat()
+    val left = box.left + (box.width - w.toFloat() * s) / 2
+    val top = box.top + (box.height - h.toFloat() * s) / 2
+    val map: SweepMap = { x, y -> Offset(left + ((x - o.minX) * s).toFloat(), top + ((o.maxY - y) * s).toFloat()) }
+    return map
+}
+
+fun DrawScope.drawSweepOutline(o: SweepDrawing.Outline, map: SweepMap, color: Color, width: Float, showCenter: Boolean = true) {
+    for (edge in o.edges) {
+        val pts = edge.map { map(it.first, it.second) }
+        pts.zipWithNext().forEach { (a, b) -> drawLine(color, a, b, width) }
+    }
+    if (showCenter) {
+        val pts = o.centerLine.map { map(it.first, it.second) }
+        val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+        drawPath(path, P2D.Axis, style = Stroke(width * 0.6f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 5f, 4f, 5f))))
+    }
+}
+
+fun sweepTagPositions(o: SweepDrawing.Outline, items: List<DimItem>, map: SweepMap): Map<String, Offset> =
+    items.mapNotNull { it -> o.anchors[it.ref]?.let { a -> it.tag to map(a.first, a.second) } }.toMap()

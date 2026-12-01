@@ -11,13 +11,18 @@ import hu.stohlberg.photo2drawing.data.ExportOptions
 import hu.stohlberg.photo2drawing.data.Exporter
 import hu.stohlberg.photo2drawing.data.PartRepository
 import hu.stohlberg.photo2drawing.model.Dim
+import hu.stohlberg.photo2drawing.model.Flange
 import hu.stohlberg.photo2drawing.model.OutlineEdit
 import hu.stohlberg.photo2drawing.model.Part
+import hu.stohlberg.photo2drawing.model.PartKind
 import hu.stohlberg.photo2drawing.model.PhotoInfo
 import hu.stohlberg.photo2drawing.model.Pt
 import hu.stohlberg.photo2drawing.model.ReferenceType
 import hu.stohlberg.photo2drawing.model.Segment
+import hu.stohlberg.photo2drawing.model.SweepSpec
+import hu.stohlberg.photo2drawing.model.TubeShape
 import hu.stohlberg.photo2drawing.vision.AndroidImages
+import hu.stohlberg.photo2drawing.vision.MeasuredSweep
 import hu.stohlberg.photo2drawing.vision.ReferenceDetector
 import hu.stohlberg.photo2drawing.vision.VisionPipeline
 import kotlinx.coroutines.Dispatchers
@@ -130,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openPart(id: String) {
         val p = repo.load(id) ?: return
         _part.value = p
-        _screen.value = if (p.segments.isEmpty() && p.photo != null) Screen.Detect(id) else Screen.Drawing(id)
+        _screen.value = if (!p.hasShape && p.photo != null) Screen.Detect(id) else Screen.Drawing(id)
         if (_screen.value is Screen.Detect) openDetect(id)
     }
 
@@ -343,7 +348,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val edits = p.photo?.edits.orEmpty().map { e ->
                 e.copy(radius = e.radius / oldScale, points = e.points.map { Pt(it.x / oldScale, it.y / oldScale) })
             }
-            val a = VisionPipeline.analyze(mat, ref, corners, seed, swapAxis, distance ?: ASSUMED_DISTANCE_MM, edits)
+            val requested = if (p.photo?.kindChosen == true) p.kind else null
+            val a = VisionPipeline.analyze(mat, ref, corners, seed, swapAxis, distance ?: ASSUMED_DISTANCE_MM, edits, requested)
             val notes = a.notes.toMutableList()
             if (assumed) notes += "The photo has no lens data, so a camera height of about 32 cm was assumed. Check the sizes."
 
@@ -354,7 +360,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             AndroidImages.saveJpeg(saved, repo.file(p.id, PartRepository.RECTIFIED))
 
             val profile = a.profile
-            val k = profile?.scaleFactor ?: 1.0
+            val bend = a.sweep
+            val asSweep = bend != null && (requested == PartKind.SWEEP || requested == null)
+            val k = if (asSweep) bend!!.scale else profile?.scaleFactor ?: 1.0
             val photo = PhotoInfo(
                 originalFile = PartRepository.PHOTO,
                 rectifiedFile = PartRepository.RECTIFIED,
@@ -370,22 +378,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 swapAxis = swapAxis,
                 notTurned = a.notTurned,
                 rectifiedScale = r,
+                sweepCenter = if (asSweep) a.sweepCenterRectified?.let { Pt(it.x * r, it.y * r) } else null,
+                sweepStartAngle = bend?.startAngle ?: 0.0,
+                sweepDir = bend?.dir ?: 1,
+                kindChosen = p.photo?.kindChosen ?: false,
                 // Kept in saved-photo pixels, rescaled if the saved photo's size changed.
                 edits = p.photo?.edits.orEmpty().map { e ->
                     val f = r / oldScale
                     e.copy(radius = e.radius * f, points = e.points.map { Pt(it.x * f, it.y * f) })
                 },
             )
-            val segments = profile?.takeIf { !a.notTurned }?.segments?.map { s ->
+            val segments = profile?.takeIf { !a.notTurned || requested == PartKind.REVOLVE }?.segments?.map { s ->
                 Segment(
                     length = Dim(round1(s.lengthMm), measured = s.lengthMm),
                     dStart = Dim(round1(s.dStartMm), measured = s.dStartMm),
                     dEnd = if (s.isCone) Dim(round1(s.dEndMm), measured = s.dEndMm) else null,
                 )
             }
-            val updated = p.copy(
+            val updated = if (asSweep) p.copy(
+                kind = PartKind.SWEEP,
                 photo = photo,
-                segments = if (a.notTurned) emptyList() else segments ?: p.segments,
+                sweep = sweepSpecFrom(bend!!, p.sweep),
+                updatedAt = System.currentTimeMillis(),
+            ) else p.copy(
+                kind = PartKind.REVOLVE,
+                photo = photo,
+                segments = if (a.notTurned && requested != PartKind.REVOLVE) emptyList() else segments ?: p.segments,
                 updatedAt = System.currentTimeMillis(),
             )
             a.release()
@@ -395,6 +413,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             mat.release()
             bmp.recycle()
         }
+    }
+
+    /** Sizes of a measured bend; the cross-section's shape and wall are kept from before (the top photo can't see them). */
+    private fun sweepSpecFrom(m: MeasuredSweep, old: SweepSpec?): SweepSpec {
+        val start = m.start
+        val finish = m.end
+        return SweepSpec(
+            radius = Dim(round1(m.radiusMm), measured = m.radiusMm),
+            angle = Dim(Math.round(m.angleDeg * 2) / 2.0, measured = m.angleDeg),
+            tubeDia = Dim(round1(m.tubeDiaMm), measured = m.tubeDiaMm),
+            wall = old?.wall ?: Dim(2.0),
+            shape = old?.shape ?: TubeShape.FULL,
+            straightStart = start?.takeIf { !it.isFlange }?.let { Dim(round1(it.lengthMm), measured = it.lengthMm) },
+            straightEnd = finish?.takeIf { !it.isFlange }?.let { Dim(round1(it.lengthMm), measured = it.lengthMm) },
+            flangeStart = start?.takeIf { it.isFlange }?.let { Flange(Dim(round1(it.widthMm), measured = it.widthMm), Dim(round1(it.lengthMm), measured = it.lengthMm)) },
+            flangeEnd = finish?.takeIf { it.isFlange }?.let { Flange(Dim(round1(it.widthMm), measured = it.widthMm), Dim(round1(it.lengthMm), measured = it.lengthMm)) },
+        )
+    }
+
+    /** The user picked Revolve or Sweep: read the outline again as that kind of part. */
+    fun setKind(kind: PartKind) {
+        val p = _part.value ?: return
+        val ph = p.photo
+        if (ph == null) {
+            // Typed-in part: switch the model; a new tube starts from sensible sizes.
+            update { it.copy(kind = kind, sweep = it.sweep ?: if (kind == PartKind.SWEEP) SweepSpec(Dim(40.0), Dim(90.0), Dim(20.0)) else null) }
+            return
+        }
+        save(p.copy(kind = kind, photo = ph.copy(kindChosen = true)))
+        analyze(manualCorners = ph.referenceCorners.takeIf { it.size == 4 })
     }
 
     // ---------- editing ----------

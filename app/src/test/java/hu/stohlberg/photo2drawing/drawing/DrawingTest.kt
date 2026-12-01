@@ -105,4 +105,45 @@ class DrawingTest {
         File(dir).mkdirs()
         File(dir, "$name.svg").writeText(SvgWriter.write(sheet))
     }
+
+    private fun uBend() = Part(
+        id = "u", name = "Track U-bend", kind = hu.stohlberg.photo2drawing.model.PartKind.SWEEP,
+        sweep = hu.stohlberg.photo2drawing.model.SweepSpec(
+            radius = Dim(40.0), angle = Dim(166.0), tubeDia = Dim(40.0), wall = Dim(2.5),
+            shape = hu.stohlberg.photo2drawing.model.TubeShape.HALF,
+            flangeStart = hu.stohlberg.photo2drawing.model.Flange(Dim(48.0), Dim(3.5)),
+            flangeEnd = hu.stohlberg.photo2drawing.model.Flange(Dim(48.0), Dim(3.5)),
+        ),
+    )
+
+    private fun elbow() = Part(
+        id = "e", name = "Elbow 90", kind = hu.stohlberg.photo2drawing.model.PartKind.SWEEP,
+        sweep = hu.stohlberg.photo2drawing.model.SweepSpec(
+            radius = Dim(38.0), angle = Dim(82.5), tubeDia = Dim(42.0), wall = Dim(2.0),
+            straightEnd = Dim(10.0),
+            flangeStart = hu.stohlberg.photo2drawing.model.Flange(Dim(53.0), Dim(5.0)),
+            flangeEnd = hu.stohlberg.photo2drawing.model.Flange(Dim(52.0), Dim(8.0)),
+        ),
+    )
+
+    @Test
+    fun curvedTubeSheetsHaveTheirDimensions() {
+        val u = Drawings.sheet(uBend(), title.copy(name = "Track U-bend"))
+        val ut = u.entities.filterIsInstance<Text>().map { it.value }
+        assertTrue(ut.toString(), ut.containsAll(listOf("R40", "166°", "Ø40", "2.5", "2× Ø48", "2× 3.5", "SECTION A–A", "PLAN VIEW", "FLANGE")))
+        assertTrue(u.entities.any { it is Arc })
+        // Everything on the paper.
+        for (e in u.entities.filterIsInstance<Line>()) assertTrue(e.toString(), e.x1 in 0.0..297.0 && e.y1 in 0.0..210.0)
+        val el = Drawings.sheet(elbow(), title.copy(name = "Elbow 90"))
+        val et = el.entities.filterIsInstance<Text>().map { it.value }
+        assertTrue(et.toString(), et.containsAll(listOf("R38", "82.5°", "Ø42", "10", "Ø53", "Ø52", "5", "8", "START FLANGE")))
+        dump("ubend", u)
+        dump("elbow", el)
+        System.getenv("P2D_DEBUG_DIR")?.let { dir ->
+            File(dir, "ubend-sweep.dxf").writeText(DxfWriter.sheet(SweepDrawing.pathAndProfile(uBend())))
+        }
+        val svg = SvgWriter.write(u)
+        DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(svg.byteInputStream())
+        assertTrue(DxfWriter.sheet(u).contains("\nARC\n"))
+    }
 }

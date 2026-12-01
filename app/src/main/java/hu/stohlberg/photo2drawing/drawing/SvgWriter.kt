@@ -18,6 +18,13 @@ object SvgWriter {
             for (e in items) when (e) {
                 is Line -> sb.append("""<line x1="${f(e.x1)}" y1="${f(e.y1)}" x2="${f(e.x2)}" y2="${f(e.y2)}"/>""").append('\n')
                 is Circle -> sb.append("""<circle cx="${f(e.cx)}" cy="${f(e.cy)}" r="${f(e.r)}"/>""").append('\n')
+                is Arc -> {
+                    val a0 = Math.toRadians(e.startDeg)
+                    val a1 = Math.toRadians(e.startDeg + e.spanDeg)
+                    val large = if (e.spanDeg > 180) 1 else 0
+                    // Counter-clockwise on paper is SVG's negative sweep direction (sweep-flag 0).
+                    sb.append("""<path d="M ${f(e.cx + e.r * Math.cos(a0))} ${f(e.cy - e.r * Math.sin(a0))} A ${f(e.r)} ${f(e.r)} 0 $large 0 ${f(e.cx + e.r * Math.cos(a1))} ${f(e.cy - e.r * Math.sin(a1))}"/>""").append('\n')
+                }
                 is Solid -> sb.append("""<polygon points="${e.points.joinToString(" ") { "${f(it.first)},${f(it.second)}" }}" fill="#111111" stroke="none"/>""").append('\n')
                 is Text -> text(sb, e)
             }

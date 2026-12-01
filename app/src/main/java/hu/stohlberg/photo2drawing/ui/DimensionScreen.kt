@@ -58,6 +58,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import hu.stohlberg.photo2drawing.AppViewModel
+import hu.stohlberg.photo2drawing.drawing.SweepDrawing
+import hu.stohlberg.photo2drawing.model.DimKind
+import hu.stohlberg.photo2drawing.model.Flange
+import hu.stohlberg.photo2drawing.model.TubeShape
+import hu.stohlberg.photo2drawing.model.PartKind
 import hu.stohlberg.photo2drawing.model.Bore
 import hu.stohlberg.photo2drawing.model.Dim
 import hu.stohlberg.photo2drawing.model.DimItem
@@ -98,6 +103,22 @@ fun DimensionScreen(vm: AppViewModel) {
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val sw = p.sweep
+            if (p.kind == PartKind.SWEEP && sw != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TubeShape.entries.forEach { shape ->
+                        Pill(shape.label, selected = sw.shape == shape, onClick = { vm.update { it.copy(sweep = it.sweep?.copy(shape = shape)) } })
+                    }
+                }
+                Text(
+                    when (sw.shape) {
+                        TubeShape.FULL -> "Closed round tube."
+                        TubeShape.HALF -> "Half tube lying open side down, like an arch (marble-run track)."
+                        TubeShape.U -> "Channel open on top, half as deep as it is wide."
+                    } + " The top photo can't see the cross-section or the wall, so check both.",
+                    fontSize = 12.sp, color = P2D.Muted, lineHeight = 17.sp,
+                )
+            }
             Card {
                 Column {
                     TableRow(header = true, tag = "TAG", feature = "FEATURE", photo = "PHOTO", value = "VALUE", selected = false) {}
@@ -105,16 +126,16 @@ fun DimensionScreen(vm: AppViewModel) {
                         TableRow(
                             header = false, tag = it.tag, feature = it.label,
                             photo = it.dim.measured?.let(::fmt2) ?: "—",
-                            value = (if (it.isDiameter) "Ø" else "") + fmt(it.dim.value) + (it.dim.tol?.let { t -> " ±${fmt(t)}" } ?: ""),
+                            value = it.kind.prefix + fmt(it.dim.value) + it.kind.suffix + (it.dim.tol?.let { t -> " ±${fmt(t)}" } ?: ""),
                             selected = it.tag == selected?.tag,
                         ) { editing = it.tag }
                     }
                 }
             }
-            if (p.segments.size > 1) {
+            if (p.kind == PartKind.REVOLVE && p.segments.size > 1) {
                 Text("Overall length ${fmt(p.totalLength)} follows from the sections.", fontSize = 12.sp, color = P2D.Muted)
             }
-            if (p.bore == null) {
+            if (p.kind == PartKind.REVOLVE && p.bore == null) {
                 Text("Has a hole along the axis? Add it with +. It can't be seen from the side.", fontSize = 12.sp, color = P2D.Muted)
             }
             p.problems().forEach { Text(it, fontSize = 13.sp, color = P2D.SignalDark) }
@@ -128,6 +149,22 @@ fun DimensionScreen(vm: AppViewModel) {
                     border = androidx.compose.foundation.BorderStroke(1.5.dp, P2D.Ink),
                 ) { Icon(Icons.Filled.Add, contentDescription = "Add", tint = P2D.Ink) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = P2D.Surface) {
+                    val tube = p.sweep
+                    if (p.kind == PartKind.SWEEP && tube != null) {
+                        fun flange() = Flange(Dim(Math.round(tube.tubeDia.value * 1.2).toDouble()), Dim(3.0))
+                        if (tube.flangeStart == null) DropdownMenuItem(text = { Text("Add a flange at the start") }, onClick = {
+                            menu = false; vm.update { it.copy(sweep = it.sweep?.copy(flangeStart = flange())) }
+                        })
+                        if (tube.flangeEnd == null) DropdownMenuItem(text = { Text("Add a flange at the end") }, onClick = {
+                            menu = false; vm.update { it.copy(sweep = it.sweep?.copy(flangeEnd = flange())) }
+                        })
+                        if (tube.straightStart == null) DropdownMenuItem(text = { Text("Add a straight piece at the start") }, onClick = {
+                            menu = false; vm.update { it.copy(sweep = it.sweep?.copy(straightStart = Dim(10.0))) }
+                        })
+                        if (tube.straightEnd == null) DropdownMenuItem(text = { Text("Add a straight piece at the end") }, onClick = {
+                            menu = false; vm.update { it.copy(sweep = it.sweep?.copy(straightEnd = Dim(10.0))) }
+                        })
+                    } else {
                     DropdownMenuItem(text = { Text("Add a section at the right end") }, onClick = {
                         menu = false
                         vm.update { it.copy(segments = it.segments + Segment(Dim(10.0), Dim(it.segments.lastOrNull()?.diameterAtEnd ?: 10.0))) }
@@ -142,6 +179,7 @@ fun DimensionScreen(vm: AppViewModel) {
                         vm.update { it.copy(bore = Bore(Dim(d))) }
                         editing = p.copy(bore = Bore(Dim(d))).dimensionItems().first { it.ref == DimRef.BoreDia }.tag
                     })
+                    }
                 }
             }
             PrimaryButton("Create drawing", { vm.openDrawing(p.id) }, Modifier.weight(1f), enabled = p.problems().isEmpty()) {
@@ -171,6 +209,40 @@ private fun PartPicture(p: Part, items: List<DimItem>, selected: String?, photo:
         }
     }
     val ph = p.photo
+    val tube = p.sweep
+    if (p.kind == PartKind.SWEEP && tube != null) {
+        val outline = remember(tube) { SweepDrawing.outline(tube) }
+        if (photo != null && ph?.sweepCenter != null) {
+            val image = remember(photo) { photo.asImageBitmap() }
+            val crop = remember(ph.outline, image) {
+                val pts = ph.outline
+                if (pts.isEmpty()) null else {
+                    val pad = 22.0 * ph.pxPerMm
+                    Rect((pts.minOf { it.x } - pad).toFloat().coerceAtLeast(0f), (pts.minOf { it.y } - pad).toFloat().coerceAtLeast(0f),
+                        (pts.maxOf { it.x } + pad).toFloat().coerceAtMost(image.width.toFloat()), (pts.maxOf { it.y } + pad).toFloat().coerceAtMost(image.height.toFloat()))
+                }
+            }
+            Box(Modifier.fillMaxSize().then(tapToTag)) {
+                FittedImage(image, Modifier.fillMaxSize(), crop = crop) { fit ->
+                    val map = sweepPhotoMap(p, fit) ?: return@FittedImage
+                    drawSweepOutline(outline, map, P2D.Signal, 2.dp.toPx())
+                    val spots = sweepTagPositions(outline, items, map)
+                    spots.forEach { (t, c) -> drawTag(c, t, t == selected) }
+                    tagSpots = spots
+                }
+            }
+        } else {
+            Canvas(Modifier.fillMaxSize().then(tapToTag)) {
+                drawGraphPaper(14.dp.toPx())
+                val map = sweepSchematicMap(outline, Rect(0f, 0f, size.width, size.height), 26.dp.toPx())
+                drawSweepOutline(outline, map, P2D.Ink, 2.dp.toPx())
+                val spots = sweepTagPositions(outline, items, map)
+                spots.forEach { (t, c) -> drawTag(c, t, t == selected) }
+                tagSpots = spots
+            }
+        }
+        return
+    }
     if (photo != null && ph?.axisOrigin != null && ph.axisDir != null && p.segments.isNotEmpty()) {
         val image = remember(photo) { photo.asImageBitmap() }
         // Crop around the part as currently dimensioned.
@@ -257,20 +329,23 @@ private fun EditSheet(p: Part, item: DimItem, uncertainty: Double, onApply: (Par
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MmField("Value (mm)", valueText, { valueText = it }, Modifier.weight(1f), highlight = true)
+            MmField(if (item.kind == DimKind.ANGLE) "Value (°)" else "Value (mm)", valueText, { valueText = it }, Modifier.weight(1f), highlight = true)
             MmField("Tolerance ±", tolText, { tolText = it }, Modifier.weight(1f), placeholder = "General")
         }
         item.dim.measured?.let { m ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Snap to", fontSize = 12.sp, color = P2D.Muted)
-                snapSuggestions(m, uncertainty).take(3).forEach { v ->
+                val snaps = if (item.kind == DimKind.ANGLE) {
+                    listOf(Math.round(m / 15.0) * 15.0, Math.round(m / 5.0) * 5.0, Math.round(m).toDouble()).distinct()
+                } else snapSuggestions(m, uncertainty)
+                snaps.take(3).forEach { v ->
                     Pill(fmt(v), selected = value == v, onClick = { valueText = fmt(v) })
                 }
             }
         }
 
         // Shape options for the section or the bore this value belongs to.
-        if (segIndex != null && item.ref !is DimRef.SegLength) {
+        if (p.kind == PartKind.REVOLVE && segIndex != null && item.ref !is DimRef.SegLength) {
             val seg = draft.segments[segIndex]
             ToggleRow("Cone (different diameter at each end)", seg.dEnd != null) { on ->
                 draft = draft.copy(segments = draft.segments.mapIndexed { i, s ->
@@ -295,12 +370,21 @@ private fun EditSheet(p: Part, item: DimItem, uncertainty: Double, onApply: (Par
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val canDelete = segIndex != null && p.segments.size > 1 || item.ref == DimRef.BoreDia
-            if (canDelete) {
-                TextButton(onClick = {
-                    onApply(if (segIndex != null) p.copy(segments = p.segments.filterIndexed { i, _ -> i != segIndex }) else p.copy(bore = null))
-                }, modifier = Modifier.height(54.dp)) {
-                    Text(if (segIndex != null) "Remove section" else "Remove bore", color = Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
+            val ref = item.ref
+            val removal: Pair<String, Part>? = when {
+                p.kind == PartKind.SWEEP -> when (ref) {
+                    is DimRef.Straight -> "Remove straight piece" to p.copy(sweep = p.sweep?.let { if (ref.atStart) it.copy(straightStart = null) else it.copy(straightEnd = null) })
+                    is DimRef.FlangeDia -> "Remove flange" to p.copy(sweep = p.sweep?.let { if (ref.atStart) it.copy(flangeStart = null) else it.copy(flangeEnd = null) })
+                    is DimRef.FlangeThickness -> "Remove flange" to p.copy(sweep = p.sweep?.let { if (ref.atStart) it.copy(flangeStart = null) else it.copy(flangeEnd = null) })
+                    else -> null
+                }
+                segIndex != null && p.segments.size > 1 -> "Remove section" to p.copy(segments = p.segments.filterIndexed { i, _ -> i != segIndex })
+                ref == DimRef.BoreDia -> "Remove bore" to p.copy(bore = null)
+                else -> null
+            }
+            if (removal != null) {
+                TextButton(onClick = { onApply(removal.second) }, modifier = Modifier.height(54.dp)) {
+                    Text(removal.first, color = Color(0xFFB42318), fontWeight = FontWeight.SemiBold)
                 }
             }
             PrimaryButton("Apply", {
