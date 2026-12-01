@@ -13,6 +13,8 @@ class Analysis(
     val profile: Profile?,
     /** Short, plain-language notes about anything that went wrong or looks doubtful. */
     val notes: List<String>,
+    /** The outline was found but isn't a turned part (not round along a straight axis). */
+    val notTurned: Boolean = false,
 ) {
     /** Profile axis converted to rectified-image pixels. */
     val axisOriginRectified: Pt?
@@ -50,8 +52,12 @@ object VisionPipeline {
         val raw = ProfileExtractor.extract(sil.mask, sil.pxPerMm, swapAxis)
         val profile = if (raw != null && cameraDistanceMm != null) correctForHeight(raw, cameraDistanceMm) else raw
         if (profile == null) notes += "The part's outline was too small to measure."
-        else if (profile.segments.size > 12) notes += "The outline looks noisy. Check the sections before you continue."
-        return Analysis(corners, rect, sil, profile, notes)
+        val notTurned = profile != null && !looksTurned(profile)
+        // A part that isn't turned is explained on the result card, not as a note.
+        if (!notTurned && profile != null && profile.segments.size > 8) {
+            notes += "The outline looks noisy. Check the sections before you continue."
+        }
+        return Analysis(corners, rect, sil, profile, notes, notTurned)
     }
 
     /**
@@ -84,4 +90,14 @@ object VisionPipeline {
         val focalPx = focal35mm / 43.27 * imageDiagonalPx
         return focalPx * referenceLongMm / referenceLongSidePx
     }
+
+    /**
+     * A turned part's outline mirrors itself about its axis and breaks into a few clean sections.
+     * Measured turned parts score below 0.005; a 90° elbow, which is roughly symmetric about its
+     * diagonal, scores about 0.02.
+     */
+    fun looksTurned(p: Profile): Boolean = p.asymmetry < MAX_TURNED_ASYMMETRY && p.segments.size <= MAX_TURNED_SECTIONS
+
+    private const val MAX_TURNED_ASYMMETRY = 0.010
+    private const val MAX_TURNED_SECTIONS = 10
 }

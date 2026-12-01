@@ -24,6 +24,11 @@ data class Profile(
     val diameters: List<Double>,
     /** True millimetres per apparent millimetre after any height correction (1 = none). */
     val scaleFactor: Double = 1.0,
+    /**
+     * How far the outline is from mirror-symmetric about the axis: mean offset of the edge
+     * midpoints relative to the part's width. Turned parts stay near 0.
+     */
+    val asymmetry: Double = 0.0,
 )
 
 /**
@@ -76,7 +81,7 @@ object ProfileExtractor {
             cx + chosen.dir.x * chosen.tMin + chosen.normal.x * chosen.axisOffset,
             cy + chosen.dir.y * chosen.tMin + chosen.normal.y * chosen.axisOffset,
         )
-        return Profile(segments, origin, chosen.dir, uncertaintyMm = 1.5 / pxPerMm + 0.1, diameters = smooth)
+        return Profile(segments, origin, chosen.dir, uncertaintyMm = 1.5 / pxPerMm + 0.1, diameters = smooth, asymmetry = chosen.asymmetry)
     }
 
     private fun dirOf(deg: Double): Pt {

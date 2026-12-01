@@ -79,6 +79,8 @@ data class PhotoInfo(
     val distanceAssumed: Boolean = false,
     /** Whether the user asked to read the axis across instead of along the part. */
     val swapAxis: Boolean = false,
+    /** The outline was found but the part isn't turned (round along a straight axis). */
+    val notTurned: Boolean = false,
 )
 
 @Serializable

@@ -33,7 +33,7 @@ class VisionPipelineTest {
     private fun mm(v: Double) = v * WORLD_PPM
 
     /** Part outline segments: (length, diameter) from left to right. */
-    private fun renderScene(sections: List<Pair<Double, Double>>, tilt: Double): Mat {
+    private fun renderScene(sections: List<Pair<Double, Double>>, tilt: Double, custom: ((Mat) -> Unit)? = null): Mat {
         val world = Mat(mm(300.0).toInt(), mm(400.0).toInt(), CvType.CV_8UC3, Scalar(74.0, 108.0, 52.0)) // green cutting mat
         val noise = Mat(world.size(), CvType.CV_8UC3)
         Core.randn(noise, 0.0, 5.0)
@@ -43,6 +43,7 @@ class VisionPipelineTest {
         drawRoundedRect(world, 40.0, 170.0, 85.6, 53.98, 3.0, Scalar(170.0, 100.0, 40.0))
         Imgproc.rectangle(world, Point(mm(48.0), mm(180.0)), Point(mm(60.0), mm(189.0)), Scalar(90.0, 190.0, 220.0), -1)
 
+        custom?.invoke(world)
         // The part, axis horizontal at y = 120 mm, starting at x = 200 mm. Metallic shading.
         var x = 200.0
         val axisY = 120.0
@@ -109,6 +110,7 @@ class VisionPipelineTest {
         assertNotNull("profile measured: ${result.notes}", profile)
         profile!!
         val s = profile.segments
+        println("bushing asymmetry: ${profile.asymmetry}")
         assertEquals("sections: $s", 2, s.size)
         assertEquals("$s", 4.0, s[0].lengthMm, 0.5)
         assertEquals("$s", 32.0, s[0].dStartMm, 0.5)
@@ -123,6 +125,7 @@ class VisionPipelineTest {
         val photo = renderScene(listOf(10.0 to 12.0, 25.0 to 16.0, 8.0 to 10.0), tilt = 0.05)
         val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
         dump("shaft", photo, result)
+        println("shaft asymmetry: ${result.profile!!.asymmetry}")
         val s = result.profile!!.segments
         assertEquals("sections: $s", 3, s.size)
         assertEquals("$s", 10.0, s[0].lengthMm, 0.5)
@@ -146,6 +149,30 @@ class VisionPipelineTest {
         assertEquals(85.6, (c[1].x - c[0].x) / rect.pxPerMm, 0.01)
         assertEquals(53.98, (c[3].y - c[0].y) / rect.pxPerMm, 0.01)
         rect.release()
+        photo.release()
+    }
+
+    @Test
+    fun curvedElbowIsNotMistakenForATurnedPart() {
+        // A quarter-circle tube seen from above (centre-line radius 40 mm, 24 mm wide), yellow.
+        val photo = renderScene(emptyList(), tilt = 0.06) { world ->
+            Imgproc.ellipse(world, Point(mm(200.0), mm(150.0)), Size(mm(40.0), mm(40.0)), 0.0, 270.0, 360.0,
+                Scalar(40.0, 190.0, 235.0), mm(24.0).toInt())
+        }
+        val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        dump("elbow", photo, result)
+        assertNotNull("outline found: ${result.notes}", result.silhouette)
+        org.junit.Assert.assertTrue("asymmetry ${result.profile?.asymmetry}, ${result.profile?.segments?.size} sections", result.notTurned)
+        result.release()
+        photo.release()
+    }
+
+    @Test
+    fun turnedPartsAreRecognisedAsTurned() {
+        val photo = renderScene(listOf(4.0 to 32.0, 18.0 to 20.0), tilt = 0.08)
+        val result = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        org.junit.Assert.assertFalse(result.notTurned)
+        result.release()
         photo.release()
     }
 }

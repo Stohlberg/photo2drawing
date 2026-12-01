@@ -191,7 +191,11 @@ private fun ResultCard(vm: AppViewModel) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (p.segments.isEmpty()) "No outline found" else "Turned part · ${p.segments.size} section${if (p.segments.size == 1) "" else "s"}",
+                    when {
+                        p.photo?.notTurned == true -> "Not a turned part"
+                        p.segments.isEmpty() -> "No outline found"
+                        else -> "Turned part · ${p.segments.size} section${if (p.segments.size == 1) "" else "s"}"
+                    },
                     fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = P2D.Ink, modifier = Modifier.weight(1f),
                 )
                 if (p.segments.isNotEmpty()) {
@@ -200,6 +204,9 @@ private fun ResultCard(vm: AppViewModel) {
             }
             val ph = p.photo
             val note = when {
+                ph?.notTurned == true -> "The outline (orange) was found, but the part isn't round along a straight axis. " +
+                    "This version only draws turned parts; curved tubes and boxy parts come next. " +
+                    "If it is a turned part, tap Flip axis 90° or the part itself."
                 p.segments.isEmpty() -> "Tap the part in the photo, or adjust the reference corners."
                 ph?.distanceAssumed == true -> "Measured from the photo. A hidden bore can't be seen from the side: add it on the next screen."
                 else -> "Measured from the photo, corrected for a camera ${fmt(Math.round((ph?.cameraDistanceMm ?: 0.0) / 10.0).toDouble())} cm above. " +

@@ -50,6 +50,10 @@ class BinaryMask(val width: Int, val height: Int, val data: BooleanArray) {
  */
 object ObjectSegmenter {
 
+    /** Receives intermediate images (name, image) when set; used by diagnostic tests only. */
+    @Volatile
+    var debugSink: ((String, Mat) -> Unit)? = null
+
     fun segment(rect: Rectified, seed: Pt? = null): Silhouette? {
         val whole = Rect(0, 0, rect.image.cols(), rect.image.rows())
         val coarse = run(rect, whole, seed, workSize = 1200) ?: return null
@@ -130,26 +134,44 @@ object ObjectSegmenter {
             return null
         }
 
-        // Colour distance to the surface; lightness counts a little less so soft shadows stay out.
+        // Distance to the surface in units of the surface's own variation, per colour channel.
+        // Wood grain or a printed mat varies a lot in lightness but little in colour, so a part
+        // that differs in colour stands out even when the surface is busy.
         val dist = Mat(h, w, CvType.CV_8UC1)
         val distBytes = ByteArray(w * h)
+        fun normDist(i: Int): Double {
+            val lightness = (labBytes[i * 3].toInt() and 0xFF).toDouble()
+            val darker = lightness < bg.median[0]
+            // In dark pixels the colour channels are mostly noise, so colour counts less there.
+            val colourTrust = if (darker) (lightness / max(bg.median[0], 1.0)).coerceIn(0.25, 1.0) else 1.0
+            var sum = 0.0
+            for (c in 0 until 3) {
+                var d = ((labBytes[i * 3 + c].toInt() and 0xFF) - bg.median[c]) / bg.sigma[c]
+                // Shadows only darken the surface: darkening alone counts for less.
+                if (c == 0 && darker) d *= SHADOW_WEIGHT
+                if (c > 0) d *= colourTrust
+                sum += d * d
+            }
+            return sqrt(sum) * DIST_SCALE
+        }
         for (i in 0 until w * h) {
             if (usableBytes[i].toInt() == 0) continue
-            val l = (labBytes[i * 3].toInt() and 0xFF) - bg[0]
-            val a = (labBytes[i * 3 + 1].toInt() and 0xFF) - bg[1]
-            val b = (labBytes[i * 3 + 2].toInt() and 0xFF) - bg[2]
-            distBytes[i] = sqrt(0.55 * l * l + a * a + b * b).coerceAtMost(255.0).toInt().toByte()
+            distBytes[i] = normDist(i).coerceAtMost(255.0).toInt().toByte()
         }
         dist.put(0, 0, distBytes)
         toRelease += dist
 
-        // Otsu splits off only the most different pixels (a bright highlight); metal also has
-        // mid-tones closer to the surface, so the cut is lowered towards the noise floor.
+        // The cut sits above what the bare surface itself reaches (its 95th percentile), between
+        // three and eight of its standard deviations. The upper limit keeps a frame that happens to
+        // contain some of the part from raising the cut above the part itself.
+        val surface = bg.samples.map { normDist(it) }.sorted()
+        val noise = surface[(surface.size * 0.95).toInt().coerceAtMost(surface.size - 1)]
+        val cut = (noise * 1.3).coerceIn(MIN_SIGMAS * DIST_SCALE, MAX_SIGMAS * DIST_SCALE)
         val fg = Mat()
-        val otsu = Imgproc.threshold(dist, fg, 0.0, 255.0, Imgproc.THRESH_BINARY or Imgproc.THRESH_OTSU)
-        val cut = (otsu * 0.5).coerceIn(MIN_CONTRAST, MAX_CUT)
         Imgproc.threshold(dist, fg, cut, 255.0, Imgproc.THRESH_BINARY)
         toRelease += fg
+        debugSink?.invoke("seg-$workSize-dist", dist)
+        debugSink?.invoke("seg-$workSize-raw", fg)
         refineEdges(dist, fg, cut, ppm)
 
         // Close small gaps (reflections) without rounding the inner corners at shoulders much.
@@ -161,6 +183,7 @@ object ObjectSegmenter {
             Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(openK.toDouble(), openK.toDouble())))
         Core.bitwise_and(fg, usable, fg)
 
+        debugSink?.invoke("seg-$workSize-clean", fg)
         val localSeed = seed?.let { val p = local(it); Pt(p.x, p.y) }
         val chosen = pickComponent(fg, localSeed, ppm)
         toRelease.forEach { it.release() }
@@ -204,28 +227,36 @@ object ObjectSegmenter {
         listOf(distF, maskF, weighted, share, localObject, refined, core).forEach { it.release() }
     }
 
-    /** Median Lab colour of the usable pixels in an outer frame of the image. */
-    private fun estimateBackground(lab: ByteArray, usable: ByteArray, w: Int, h: Int): IntArray? {
-        val band = (max(w, h) * 0.12).toInt().coerceAtLeast(4)
-        val ls = ArrayList<Int>()
-        val ass = ArrayList<Int>()
-        val bs = ArrayList<Int>()
-        val step = max(1, (w + h) / 600)
+    /** The bare surface: per-channel median and spread, and the sample pixels they came from. */
+    private class Surface(val median: DoubleArray, val sigma: DoubleArray, val samples: List<Int>)
+
+    /**
+     * Models the surface from the usable pixels in an outer frame of the image: the part lies
+     * inside, so the frame is mostly bare surface. The spread is the median absolute deviation,
+     * which ignores the few frame pixels that do belong to the part.
+     */
+    private fun estimateBackground(lab: ByteArray, usable: ByteArray, w: Int, h: Int): Surface? {
+        val band = (min(w, h) * 0.08).toInt().coerceAtLeast(4)
+        val samples = ArrayList<Int>()
+        val step = max(1, (w + h) / 800)
         for (y in 0 until h step step) for (x in 0 until w step step) {
             val inBand = x < band || y < band || x >= w - band || y >= h - band
             if (!inBand) continue
             val i = y * w + x
             if (usable[i].toInt() == 0) continue
-            ls += lab[i * 3].toInt() and 0xFF
-            ass += lab[i * 3 + 1].toInt() and 0xFF
-            bs += lab[i * 3 + 2].toInt() and 0xFF
+            samples += i
         }
-        if (ls.size < 50) return null
-        return intArrayOf(median(ls), median(ass), median(bs))
-    }
-
-    private fun median(v: ArrayList<Int>): Int {
-        v.sort(); return v[v.size / 2]
+        if (samples.size < 50) return null
+        val median = DoubleArray(3)
+        val sigma = DoubleArray(3)
+        for (c in 0 until 3) {
+            val v = samples.map { (lab[it * 3 + c].toInt() and 0xFF).toDouble() }.sorted()
+            val med = v[v.size / 2]
+            val dev = v.map { kotlin.math.abs(it - med) }.sorted()
+            median[c] = med
+            sigma[c] = max(1.4826 * dev[dev.size / 2], SIGMA_FLOOR[c])
+        }
+        return Surface(median, sigma, samples)
     }
 
     /**
@@ -260,6 +291,11 @@ object ObjectSegmenter {
         return mask to pick.c
     }
 
-    private const val MIN_CONTRAST = 12.0
-    private const val MAX_CUT = 28.0
+    /** Normalised distances are stored ×8 in 8-bit images (1 standard deviation = 8). */
+    private const val DIST_SCALE = 8.0
+    private const val MIN_SIGMAS = 3.0
+    private const val MAX_SIGMAS = 8.0
+    private const val SHADOW_WEIGHT = 0.3
+    /** Lowest spread assumed per Lab channel, so a perfectly even surface doesn't flag noise. */
+    private val SIGMA_FLOOR = doubleArrayOf(3.0, 1.5, 1.5)
 }

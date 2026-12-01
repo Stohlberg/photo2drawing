@@ -317,15 +317,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 cameraDistanceMm = distance ?: ASSUMED_DISTANCE_MM,
                 distanceAssumed = assumed,
                 swapAxis = swapAxis,
+                notTurned = a.notTurned,
             )
-            val segments = profile?.segments?.map { s ->
+            val segments = profile?.takeIf { !a.notTurned }?.segments?.map { s ->
                 Segment(
                     length = Dim(round1(s.lengthMm), measured = s.lengthMm),
                     dStart = Dim(round1(s.dStartMm), measured = s.dStartMm),
                     dEnd = if (s.isCone) Dim(round1(s.dEndMm), measured = s.dEndMm) else null,
                 )
             }
-            val updated = p.copy(photo = photo, segments = segments ?: p.segments, updatedAt = System.currentTimeMillis())
+            val updated = p.copy(
+                photo = photo,
+                segments = if (a.notTurned) emptyList() else segments ?: p.segments,
+                updatedAt = System.currentTimeMillis(),
+            )
             a.release()
             if (saved !== rectBmp) rectBmp.recycle()
             return updated to DetectUi(notes = notes, rectified = saved, corners = corners)
