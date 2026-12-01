@@ -1,5 +1,6 @@
 package hu.stohlberg.photo2drawing.vision
 
+import hu.stohlberg.photo2drawing.model.OutlineEdit
 import hu.stohlberg.photo2drawing.model.Pt
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -69,7 +70,7 @@ object ObjectSegmenter {
         val y1 = min(rect.image.rows().toDouble(), (bbox.y + bbox.height) / f + margin).toInt()
         val roi = Rect(x0, y0, x1 - x0, y1 - y0)
         val seedInRoi = seed?.let { Pt(it.x, it.y) }
-        val fine = run(rect, roi, seedInRoi, workSize = 1600) ?: return null
+        val fine = run(rect, roi, seedInRoi, workSize = 1600, refine = true) ?: return null
 
         val w = fine.mask.cols()
         val h = fine.mask.rows()
@@ -87,6 +88,67 @@ object ObjectSegmenter {
         return sil
     }
 
+    /**
+     * Applies the user's brush strokes (in full-resolution straightened pixels) to the automatic
+     * silhouette and re-reads its outline. Works without a silhouette too: the user can paint the
+     * part in by hand when nothing was found.
+     */
+    fun applyEdits(sil: Silhouette?, rect: Rectified, edits: List<OutlineEdit>): Silhouette? {
+        if (edits.isEmpty()) return sil
+        val imgW = rect.image.cols().toDouble()
+        val imgH = rect.image.rows().toDouble()
+
+        // Canvas: the silhouette's area grown to hold every stroke, at the silhouette's scale.
+        val t = sil?.toRectified ?: max(1.0, max(imgW, imgH) / 1600.0)
+        var x0 = sil?.offset?.x ?: Double.MAX_VALUE
+        var y0 = sil?.offset?.y ?: Double.MAX_VALUE
+        var x1 = sil?.let { it.offset.x + it.mask.width * t } ?: -Double.MAX_VALUE
+        var y1 = sil?.let { it.offset.y + it.mask.height * t } ?: -Double.MAX_VALUE
+        val strokes = if (sil == null) edits.filter { it.add } else edits
+        if (strokes.isEmpty()) return null
+        for (e in strokes) for (p in e.points) {
+            x0 = min(x0, p.x - e.radius); y0 = min(y0, p.y - e.radius)
+            x1 = max(x1, p.x + e.radius); y1 = max(y1, p.y + e.radius)
+        }
+        x0 = x0.coerceAtLeast(0.0); y0 = y0.coerceAtLeast(0.0)
+        x1 = x1.coerceAtMost(imgW); y1 = y1.coerceAtMost(imgH)
+        val w = kotlin.math.ceil((x1 - x0) / t).toInt().coerceAtLeast(1)
+        val h = kotlin.math.ceil((y1 - y0) / t).toInt().coerceAtLeast(1)
+        val canvas = Mat.zeros(h, w, CvType.CV_8UC1)
+        if (sil != null) {
+            val old = Mat(sil.mask.height, sil.mask.width, CvType.CV_8UC1)
+            old.put(0, 0, ByteArray(sil.mask.data.size) { if (sil.mask.data[it]) -1 else 0 })
+            val dx = ((sil.offset.x - x0) / t).roundToInt()
+            val dy = ((sil.offset.y - y0) / t).roundToInt()
+            val cw = min(old.cols(), w - dx)
+            val ch = min(old.rows(), h - dy)
+            if (cw > 0 && ch > 0) old.submat(0, ch, 0, cw).copyTo(canvas.submat(dy, dy + ch, dx, dx + cw))
+            old.release()
+        }
+
+        for (e in edits) {
+            val colour = Scalar(if (e.add) 255.0 else 0.0)
+            val r = (e.radius / t).roundToInt().coerceAtLeast(1)
+            val pts = e.points.map { Point((it.x - x0) / t, (it.y - y0) / t) }
+            pts.forEach { Imgproc.circle(canvas, it, r, colour, -1) }
+            pts.zipWithNext().forEach { (a, b) -> Imgproc.line(canvas, a, b, colour, 2 * r) }
+        }
+
+        val contours = ArrayList<MatOfPoint>()
+        Imgproc.findContours(canvas.clone(), contours, Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_NONE)
+        val best = contours.maxByOrNull { Imgproc.contourArea(it) } ?: run { canvas.release(); return null }
+        val mask = Mat.zeros(canvas.size(), CvType.CV_8UC1)
+        Imgproc.drawContours(mask, listOf(best), 0, Scalar(255.0), -1)
+        val bytes = ByteArray(w * h)
+        mask.get(0, 0, bytes)
+        mask.release(); canvas.release()
+
+        val simplified = MatOfPoint2f()
+        Imgproc.approxPolyDP(MatOfPoint2f(*best.toArray()), simplified, 0.8, true)
+        val outline = simplified.toArray().map { Pt(x0 + it.x * t, y0 + it.y * t) }
+        return Silhouette(BinaryMask(w, h, BooleanArray(w * h) { bytes[it].toInt() != 0 }), rect.pxPerMm / t, t, Pt(x0, y0), outline)
+    }
+
     private class Found(val mask: Mat, val contour: MatOfPoint, val scale: Double) {
         fun release() {
             mask.release(); contour.release()
@@ -97,7 +159,7 @@ object ObjectSegmenter {
      * Segments [roi] of the rectified image at up to [workSize] pixels.
      * [seed] is in rectified pixels.
      */
-    private fun run(rect: Rectified, roi: Rect, seed: Pt?, workSize: Int): Found? {
+    private fun run(rect: Rectified, roi: Rect, seed: Pt?, workSize: Int, refine: Boolean = false): Found? {
         val longSide = max(roi.width, roi.height)
         val f = if (longSide > workSize) workSize.toDouble() / longSide else 1.0
         val size = Size(max(1, (roi.width * f).roundToInt()).toDouble(), max(1, (roi.height * f).roundToInt()).toDouble())
@@ -185,10 +247,17 @@ object ObjectSegmenter {
 
         debugSink?.invoke("seg-$workSize-clean", fg)
         val localSeed = seed?.let { val p = local(it); Pt(p.x, p.y) }
-        val chosen = pickComponent(fg, localSeed, ppm)
+        var chosen = pickComponent(fg, localSeed, ppm)
+        if (refine && chosen != null) {
+            dropSoftPieces(blurred, chosen.first, ppm)?.let { better ->
+                chosen!!.first.release()
+                chosen = better
+            }
+        }
         toRelease.forEach { it.release() }
-        chosen ?: return null
-        return Found(chosen.first, chosen.second, f)
+        val found = chosen ?: return null
+        debugSink?.invoke("seg-$workSize-final", found.first)
+        return Found(found.first, found.second, f)
     }
 
     /**
@@ -225,6 +294,140 @@ object ObjectSegmenter {
         Core.bitwise_and(refined, fg, refined)
         Core.bitwise_or(core, refined, fg)
         listOf(distF, maskF, weighted, share, localObject, refined, core).forEach { it.release() }
+    }
+
+    /**
+     * Removes glow and soft shadow that cling to the part.
+     *
+     * Light through translucent plastic tints the surface next to the part in the part's own
+     * colour, and soft shadows darken it, so both can pass the colour test. What gives them away
+     * is the edge: the part ends in a crisp edge, a glow or shadow fades softly into the surface.
+     * The silhouette is cut along crisp edges into pieces; a piece on the outside whose border
+     * with the surface has hardly any crisp edge is glow or shadow and is dropped. Pieces are
+     * kept or dropped whole, so the outline's edges never move.
+     */
+    private fun dropSoftPieces(img: Mat, component: Mat, ppm: Double): Pair<Mat, MatOfPoint>? {
+        val release = mutableListOf<Mat>()
+        val gray = Mat()
+        Imgproc.cvtColor(img, gray, Imgproc.COLOR_BGR2GRAY)
+        val edges = Mat()
+        Imgproc.Canny(gray, edges, 40.0, 100.0)
+        val edgeLines = Mat()
+        Imgproc.dilate(edges, edgeLines, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)))
+        val nearEdgeK = (0.5 * ppm).roundToInt().coerceAtLeast(1) * 2 + 1
+        val nearEdge = Mat()
+        Imgproc.dilate(edges, nearEdge, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(nearEdgeK.toDouble(), nearEdgeK.toDouble())))
+        release += listOf(gray, edges, edgeLines, nearEdge)
+
+        // Pieces: the silhouette with its crisp edges cut out.
+        val pieces = Mat()
+        Core.subtract(component, edgeLines, pieces)
+        val labels = Mat()
+        val stats = Mat()
+        val centroids = Mat()
+        val n = Imgproc.connectedComponentsWithStats(pieces, labels, stats, centroids, 8, CvType.CV_32S)
+        release += listOf(pieces, labels, stats, centroids)
+
+        // Each piece's pixels that border the surface, and how many of those sit on a crisp edge.
+        val outside = Mat()
+        Imgproc.dilate(component, outside, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0)))
+        Core.subtract(outside, component, outside)
+        val touching = Mat()
+        Imgproc.dilate(outside, touching, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0)))
+        release += listOf(outside, touching)
+
+        val w = component.cols()
+        val h = component.rows()
+        val lab = IntArray(w * h)
+        labels.get(0, 0, lab)
+        val touch = ByteArray(w * h)
+        touching.get(0, 0, touch)
+        val near = ByteArray(w * h)
+        nearEdge.get(0, 0, near)
+        val border = IntArray(n)
+        val crisp = IntArray(n)
+        for (i in 0 until w * h) {
+            val l = lab[i]
+            if (l == 0 || touch[i].toInt() == 0) continue
+            border[l]++
+            if (near[i].toInt() != 0) crisp[l]++
+        }
+        val minBorder = (2.0 * ppm).toInt()
+        val drop = BooleanArray(n) { l -> l > 0 && border[l] >= minBorder && crisp[l] < SOFT_EDGE_SHARE * border[l] }
+        // Never drop the biggest piece: that is the part itself.
+        val areas = IntArray(n) { stats.get(it, Imgproc.CC_STAT_AREA)[0].toInt() }
+        (1 until n).maxByOrNull { areas[it] }?.let { drop[it] = false }
+        if (drop.none { it }) { release.forEach { it.release() }; return null }
+
+        val kept = ByteArray(w * h)
+        val comp = ByteArray(w * h)
+        component.get(0, 0, comp)
+        // Edge pixels (label 0) go with the pieces they bound: an edge line that touches only
+        // dropped pieces (grain inside a glow) goes too; one that also touches a kept piece (the
+        // part's own rim) stays, so the outline keeps its precise edge.
+        val r = 2
+        fun touches(x: Int, y: Int, wantDropped: Boolean): Boolean {
+            for (dy in -r..r) for (dx in -r..r) {
+                val xx = x + dx
+                val yy = y + dy
+                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue
+                val l = lab[yy * w + xx]
+                if (l > 0 && drop[l] == wantDropped) return true
+            }
+            return false
+        }
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            if (comp[i].toInt() == 0) continue
+            val l = lab[i]
+            val keep = if (l > 0) !drop[l] else !touches(x, y, wantDropped = true) || touches(x, y, wantDropped = false)
+            if (keep) kept[i] = -1
+        }
+        val mask = Mat(h, w, CvType.CV_8UC1)
+        mask.put(0, 0, kept)
+        // Edge pixels left standing on their own after a piece went are not part of the outline.
+        Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)))
+        debugSink?.invoke("seg-dropped-soft", mask)
+        release.forEach { it.release() }
+
+        val contours = ArrayList<MatOfPoint>()
+        Imgproc.findContours(mask.clone(), contours, Mat(), Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_NONE)
+        mask.release()
+        val best = contours.maxByOrNull { Imgproc.contourArea(it) } ?: return null
+        val filled = Mat.zeros(component.size(), CvType.CV_8UC1)
+        Imgproc.drawContours(filled, listOf(best), 0, Scalar(255.0), -1)
+        return filled to best
+    }
+
+    /** Otsu threshold of an 8-bit image, computed only over the pixels where [where] is set. */
+    private fun otsuWithin(img: Mat, where: Mat): Double {
+        val hist = IntArray(256)
+        val n = img.rows() * img.cols()
+        val px = ByteArray(n)
+        val m = ByteArray(n)
+        img.get(0, 0, px)
+        where.get(0, 0, m)
+        var total = 0
+        for (i in 0 until n) if (m[i].toInt() != 0) { hist[px[i].toInt() and 0xFF]++; total++ }
+        if (total == 0) return 0.0
+        var sumAll = 0.0
+        for (v in 0 until 256) sumAll += v.toDouble() * hist[v]
+        var sumB = 0.0
+        var wB = 0
+        var best = 0.0
+        var level = 0
+        for (v in 0 until 256) {
+            wB += hist[v]
+            if (wB == 0) continue
+            val wF = total - wB
+            if (wF == 0) break
+            sumB += v.toDouble() * hist[v]
+            val mB = sumB / wB
+            val mF = (sumAll - sumB) / wF
+            val between = wB.toDouble() * wF * (mB - mF) * (mB - mF)
+            if (between > best) { best = between; level = v }
+        }
+        return level.toDouble()
     }
 
     /** The bare surface: per-channel median and spread, and the sample pixels they came from. */
@@ -296,6 +499,8 @@ object ObjectSegmenter {
     private const val MIN_SIGMAS = 3.0
     private const val MAX_SIGMAS = 8.0
     private const val SHADOW_WEIGHT = 0.3
+    /** Share of a piece's border that must be crisp edge for it to count as part. */
+    private const val SOFT_EDGE_SHARE = 0.55
     /** Lowest spread assumed per Lab channel, so a perfectly even surface doesn't flag noise. */
     private val SIGMA_FLOOR = doubleArrayOf(3.0, 1.5, 1.5)
 }

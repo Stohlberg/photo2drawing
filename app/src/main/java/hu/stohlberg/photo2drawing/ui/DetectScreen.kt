@@ -54,7 +54,11 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(P2D.Paper).statusBarsPadding().navigationBarsPadding()) {
         ScreenHeader(
-            title = if (ui.editingCorners) "Mark the ${ref.label.lowercase()}" else "Recognized shape",
+            title = when {
+                ui.editingCorners -> "Mark the ${ref.label.lowercase()}"
+                ui.editingOutline -> "Fix the outline"
+                else -> "Recognized shape"
+            },
             subtitle = p.photo?.let { ph -> if (ph.pxPerMm > 0 && !ui.editingCorners) "Straightened · ${fmt(ph.pxPerMm)} px/mm" else null },
             onBack = vm::back,
         )
@@ -79,7 +83,21 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (ui.editingCorners) {
+            if (ui.editingOutline) {
+                Card {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Swipe over anything the orange outline got wrong. Erase removes it from the part, Add paints it in.",
+                            fontSize = 14.sp, color = P2D.Body, lineHeight = 20.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Pill("Erase", selected = !ui.brushAdds, onClick = { vm.setBrushAdds(false) })
+                            Pill("Add", selected = ui.brushAdds, onClick = { vm.setBrushAdds(true) })
+                            Box(Modifier.weight(1f))
+                            TextButton(onClick = vm::undoStroke, enabled = ui.draftEdits.isNotEmpty()) { Text("Undo", color = P2D.Ink) }
+                            TextButton(onClick = vm::clearStrokes, enabled = ui.draftEdits.isNotEmpty()) { Text("Clear", color = P2D.Ink) }
+                        }
+                    }
+                }
+            } else if (ui.editingCorners) {
                 Card {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Drag the four orange handles onto the corners of the ${ref.label.lowercase()}.", fontSize = 14.sp, color = P2D.Body)
@@ -90,12 +108,13 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
                 }
             } else {
                 ResultCard(vm)
+                Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                    TextButton(onClick = vm::startOutlineEditing) { Text("Fix outline", color = P2D.Ink) }
+                    TextButton(onClick = vm::startCornerEditing) { Text("Adjust corners", color = P2D.Ink) }
+                    TextButton(onClick = vm::rotateAxis) { Text("Flip axis", color = P2D.Ink) }
+                }
                 SectionLabel("Build as")
                 KindList(p.kind)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = vm::startCornerEditing) { Text("Adjust corners", color = P2D.Ink) }
-                    TextButton(onClick = vm::rotateAxis) { Text("Flip axis 90°", color = P2D.Ink) }
-                }
             }
             ui.notes.forEach { n ->
                 Text(n, fontSize = 13.sp, color = P2D.SignalDark, lineHeight = 18.sp)
@@ -103,7 +122,10 @@ fun DetectScreen(vm: AppViewModel, onRetake: () -> Unit) {
         }
 
         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (ui.editingCorners) {
+            if (ui.editingOutline) {
+                SecondaryButton("Cancel", vm::cancelOutlineEditing)
+                PrimaryButton("Measure", vm::applyOutlineEdits, Modifier.weight(1f), enabled = !ui.busy)
+            } else if (ui.editingCorners) {
                 if (p.photo?.referenceCorners?.size == 4) SecondaryButton("Cancel", vm::cancelCornerEditing)
                 else SecondaryButton("Retake", onRetake)
                 PrimaryButton("Measure", vm::applyCorners, Modifier.weight(1f), enabled = !ui.busy && ui.corners != null)
@@ -135,7 +157,16 @@ private fun RectifiedView(vm: AppViewModel, bitmap: android.graphics.Bitmap) {
         }
     }
     Box(Modifier.fillMaxSize()) {
-        FittedImage(image, Modifier.fillMaxSize(), crop = crop, onTap = { pt -> vm.pickObjectAt(pt) }) { fit ->
+        val ui by vm.detect.collectAsState()
+        val painting = ui.editingOutline
+        val brushPx = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
+        FittedImage(
+            image, Modifier.fillMaxSize(), crop = crop,
+            onTap = if (painting) null else { pt -> vm.pickObjectAt(pt) },
+            onPaintStart = if (painting) { pt, imgPerScreen -> vm.strokeStart(pt, (brushPx * imgPerScreen).toDouble()) } else null,
+            onPaintMove = if (painting) { pt -> vm.strokeMove(pt) } else null,
+            onPaintEnd = if (painting) { -> vm.strokeEnd() } else null,
+        ) { fit ->
             val outline = ph?.outline.orEmpty()
             if (outline.size > 2) {
                 val path = Path()
@@ -143,16 +174,29 @@ private fun RectifiedView(vm: AppViewModel, bitmap: android.graphics.Bitmap) {
                 path.close()
                 drawPath(path, P2D.Signal, style = Stroke(width = 2.5.dp.toPx()))
             }
+            // Brush strokes: translucent white erases, translucent orange adds.
+            for (e in ui.draftEdits + listOfNotNull(ui.currentStroke)) {
+                val colour = if (e.add) Color(0x99C2410C) else Color(0xB3FFFFFF)
+                val width = (2 * e.radius * fit.scale).toFloat()
+                val pts = e.points.map { fit.toCanvas(it) }
+                // One path per stroke, so the translucent colour stays even where it overlaps.
+                if (pts.size == 1) drawCircle(colour, width / 2, pts[0])
+                else {
+                    val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+                    drawPath(path, colour, style = Stroke(width, cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                }
+            }
             val o = ph?.axisOrigin
             val d = ph?.axisDir
-            if (o != null && d != null) {
+            if (o != null && d != null && !ph.notTurned && p.segments.isNotEmpty()) {
                 val len = p.totalLength * ph.pxPerMm
                 val a = fit.toCanvas(Pt(o.x - d.x * 4 * ph.pxPerMm, o.y - d.y * 4 * ph.pxPerMm))
                 val b = fit.toCanvas(Pt(o.x + d.x * (len + 4 * ph.pxPerMm), o.y + d.y * (len + 4 * ph.pxPerMm)))
                 drawLine(P2D.Axis, a, b, 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(28f, 8f, 6f, 8f)))
             }
         }
-        Text(
+        if (!painting) Text(
             "Wrong object? Tap the part.",
             fontSize = 12.sp, color = P2D.Ink,
             modifier = Modifier.align(Alignment.BottomStart).padding(10.dp).clip(RoundedCornerShape(8.dp)).background(Color.White).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -206,8 +250,8 @@ private fun ResultCard(vm: AppViewModel) {
             val note = when {
                 ph?.notTurned == true -> "The outline (orange) was found, but the part isn't round along a straight axis. " +
                     "This version only draws turned parts; curved tubes and boxy parts come next. " +
-                    "If it is a turned part, tap Flip axis 90° or the part itself."
-                p.segments.isEmpty() -> "Tap the part in the photo, or adjust the reference corners."
+                    "If the outline is wrong, tap Fix outline; if it is a turned part, try Flip axis."
+                p.segments.isEmpty() -> "Tap the part in the photo, paint it in with Fix outline, or adjust the reference corners."
                 ph?.distanceAssumed == true -> "Measured from the photo. A hidden bore can't be seen from the side: add it on the next screen."
                 else -> "Measured from the photo, corrected for a camera ${fmt(Math.round((ph?.cameraDistanceMm ?: 0.0) / 10.0).toDouble())} cm above. " +
                     "A hidden bore can't be seen from the side: add it on the next screen."

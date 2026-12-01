@@ -56,6 +56,13 @@ enum class ReferenceType(val label: String, val longMm: Double, val shortMm: Dou
 @Serializable
 data class Pt(val x: Double, val y: Double)
 
+/**
+ * One brush stroke on the outline: [add] paints part, otherwise it erases. Coordinates and
+ * radius are in pixels of the saved straightened photo (rectified.jpg).
+ */
+@Serializable
+data class OutlineEdit(val add: Boolean, val radius: Double, val points: List<Pt>)
+
 /** Everything the app learned from the photo. Pixel values refer to the rectified image. */
 @Serializable
 data class PhotoInfo(
@@ -81,6 +88,10 @@ data class PhotoInfo(
     val swapAxis: Boolean = false,
     /** The outline was found but the part isn't turned (round along a straight axis). */
     val notTurned: Boolean = false,
+    /** Pixels of rectified.jpg per pixel of the full-resolution straightened image. */
+    val rectifiedScale: Double = 1.0,
+    /** The user's corrections to the automatic outline, applied in order. */
+    val edits: List<OutlineEdit> = emptyList(),
 )
 
 @Serializable

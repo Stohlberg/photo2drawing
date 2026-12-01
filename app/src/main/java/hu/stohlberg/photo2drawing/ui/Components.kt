@@ -143,6 +143,10 @@ fun FittedImage(
     onTap: ((Pt) -> Unit)? = null,
     dragHandles: List<Pt>? = null,
     onDragHandle: ((Int, Pt) -> Unit)? = null,
+    /** Finger painting: (point, image pixels per screen pixel) on start; points while moving; null at the end. */
+    onPaintStart: ((Pt, Float) -> Unit)? = null,
+    onPaintMove: ((Pt) -> Unit)? = null,
+    onPaintEnd: (() -> Unit)? = null,
     overlay: DrawScope.(ImageFit) -> Unit = {},
 ) {
     val src = crop ?: Rect(0f, 0f, image.width.toFloat(), image.height.toFloat())
@@ -155,6 +159,22 @@ fun FittedImage(
     if (onTap != null) {
         pointerInputs = pointerInputs.pointerInput(Unit) {
             detectTapGestures { o -> fit?.let { f -> tapHandler?.invoke(f.toImage(o)) } }
+        }
+    }
+    val paintStart by rememberUpdatedState(onPaintStart)
+    val paintMove by rememberUpdatedState(onPaintMove)
+    val paintEnd by rememberUpdatedState(onPaintEnd)
+    if (onPaintStart != null) {
+        pointerInputs = pointerInputs.pointerInput(Unit) {
+            detectDragGestures(
+                onDragStart = { o -> fit?.let { f -> paintStart?.invoke(f.toImage(o), 1f / f.scale) } },
+                onDragEnd = { paintEnd?.invoke() },
+                onDragCancel = { paintEnd?.invoke() },
+                onDrag = { change, _ ->
+                    change.consume()
+                    fit?.let { f -> paintMove?.invoke(f.toImage(change.position)) }
+                },
+            )
         }
     }
     if (dragHandles != null && onDragHandle != null) {

@@ -98,6 +98,11 @@ object Rectifier {
         ones.release()
         // Trim the soft edge of the valid area so its border never counts as an object edge.
         Imgproc.erode(valid, valid, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0)))
+        // Paint the empty corners in the photo's average colour, so they don't show as black bars.
+        val empty = Mat()
+        Core.compare(valid, Scalar(0.0), empty, Core.CMP_EQ)
+        out.setTo(Core.mean(out, valid), empty)
+        empty.release()
 
         val refCorners = listOf(
             Pt(offX, offY), Pt(offX + wMm * ppm, offY),

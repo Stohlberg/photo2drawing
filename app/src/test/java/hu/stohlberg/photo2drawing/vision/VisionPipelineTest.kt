@@ -175,4 +175,41 @@ class VisionPipelineTest {
         result.release()
         photo.release()
     }
+
+    @Test
+    fun brushStrokesEraseAndAddToTheOutline() {
+        val photo = renderScene(listOf(10.0 to 12.0, 25.0 to 16.0, 8.0 to 10.0), tilt = 0.05)
+        val first = VisionPipeline.analyze(photo, ReferenceType.CARD)
+        val corners = first.referenceCorners!!
+        val ppm = first.rectified!!.pxPerMm
+        val outline = first.silhouette!!.outline
+        val maxX = outline.maxOf { it.x }
+        val minY = outline.minOf { it.y }
+        val maxY = outline.maxOf { it.y }
+        val axisY = (minY + maxY) / 2
+        first.release()
+
+        // Erase the last 8 mm section: a 10 mm wide stroke centred 3 mm inside the right end.
+        val eraseX = maxX - 3 * ppm
+        val erase = hu.stohlberg.photo2drawing.model.OutlineEdit(false, 5 * ppm,
+            listOf(hu.stohlberg.photo2drawing.model.Pt(eraseX, minY - 10), hu.stohlberg.photo2drawing.model.Pt(eraseX, maxY + 10)))
+        val erased = VisionPipeline.analyze(photo, ReferenceType.CARD, corners, edits = listOf(erase))
+        val s1 = erased.profile!!.segments
+        assertEquals("$s1", 2, s1.size)
+        assertEquals("$s1", 35.0, s1.sumOf { it.lengthMm }, 0.6)
+        erased.release()
+
+        // Add a Ø4 × 10 mm pin on the right end, along the axis.
+        val add = hu.stohlberg.photo2drawing.model.OutlineEdit(true, 2 * ppm,
+            listOf(hu.stohlberg.photo2drawing.model.Pt(maxX, axisY), hu.stohlberg.photo2drawing.model.Pt(maxX + 8 * ppm, axisY)))
+        val added = VisionPipeline.analyze(photo, ReferenceType.CARD, corners, edits = listOf(add))
+        val s2 = added.profile!!.segments
+        // The original three sections, then the pin (the round brush tip adds a short taper after it).
+        org.junit.Assert.assertTrue("$s2", s2.size >= 4)
+        assertEquals("$s2", 16.0, s2[1].dStartMm, 0.6)
+        assertEquals("$s2", 4.0, s2[3].dStartMm, 0.6)
+        org.junit.Assert.assertTrue("$s2", s2[3].lengthMm > 7.0)
+        added.release()
+        photo.release()
+    }
 }

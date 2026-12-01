@@ -82,4 +82,50 @@ class ScreenshotTest {
         vm.openSettings()
         shot("5-settings", vm)
     }
+
+    /** A part whose straightened photo shows a curved, non-turned piece (drawn, not a real photo). */
+    private fun seedCurvedPart(vm: AppViewModel): String {
+        val repo = PartRepository(File(app.filesDir, "projects"))
+        val id = "elbow"
+        val bmp = android.graphics.Bitmap.createBitmap(900, 900, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.drawColor(0xFF3A342F.toInt())
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFE8A21C.toInt(); style = android.graphics.Paint.Style.STROKE; strokeWidth = 180f
+        }
+        c.drawArc(android.graphics.RectF(150f, 150f, 750f, 750f), 180f, 90f, false, paint)
+        repo.file(id, PartRepository.RECTIFIED).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        val outline = (0..90 step 5).map { a ->
+            val r = Math.toRadians(180.0 + a); hu.stohlberg.photo2drawing.model.Pt(450 + 390 * Math.cos(r), 450 + 390 * Math.sin(r))
+        } + (90 downTo 0 step 5).map { a ->
+            val r = Math.toRadians(180.0 + a); hu.stohlberg.photo2drawing.model.Pt(450 + 210 * Math.cos(r), 450 + 210 * Math.sin(r))
+        }
+        repo.save(Part(id, "Elbow", photo = hu.stohlberg.photo2drawing.model.PhotoInfo(
+            PartRepository.PHOTO, PartRepository.RECTIFIED, pxPerMm = 6.0, outline = outline, notTurned = true,
+            referenceCorners = listOf(hu.stohlberg.photo2drawing.model.Pt(0.0, 0.0), hu.stohlberg.photo2drawing.model.Pt(1.0, 0.0),
+                hu.stohlberg.photo2drawing.model.Pt(1.0, 1.0), hu.stohlberg.photo2drawing.model.Pt(0.0, 1.0)),
+        )))
+        return id
+    }
+
+    @Test
+    fun recognitionNotTurned() {
+        val vm = seed()
+        vm.openDetect(seedCurvedPart(vm))
+        Thread.sleep(300); ShadowLooper.idleMainLooper()
+        shot("2-detect-not-turned", vm)
+    }
+
+    @Test
+    fun recognitionFixOutline() {
+        val vm = seed()
+        vm.openDetect(seedCurvedPart(vm))
+        Thread.sleep(300); ShadowLooper.idleMainLooper()
+        vm.startOutlineEditing()
+        vm.strokeStart(hu.stohlberg.photo2drawing.model.Pt(120.0, 330.0), 22.0)
+        vm.strokeMove(hu.stohlberg.photo2drawing.model.Pt(170.0, 300.0))
+        vm.strokeMove(hu.stohlberg.photo2drawing.model.Pt(220.0, 280.0))
+        vm.strokeEnd()
+        shot("2-detect-fix-outline", vm)
+    }
 }

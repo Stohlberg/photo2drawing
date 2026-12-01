@@ -11,6 +11,7 @@ import hu.stohlberg.photo2drawing.data.ExportOptions
 import hu.stohlberg.photo2drawing.data.Exporter
 import hu.stohlberg.photo2drawing.data.PartRepository
 import hu.stohlberg.photo2drawing.model.Dim
+import hu.stohlberg.photo2drawing.model.OutlineEdit
 import hu.stohlberg.photo2drawing.model.Part
 import hu.stohlberg.photo2drawing.model.PhotoInfo
 import hu.stohlberg.photo2drawing.model.Pt
@@ -52,6 +53,14 @@ data class DetectUi(
     /** Reference corners in analysis pixels. */
     val corners: List<Pt>? = null,
     val editingCorners: Boolean = false,
+    /** Brush mode for correcting the outline. */
+    val editingOutline: Boolean = false,
+    /** Strokes made in this brush session (saved photo pixels), committed on Measure. */
+    val draftEdits: List<OutlineEdit> = emptyList(),
+    /** The stroke the finger is drawing right now. */
+    val currentStroke: OutlineEdit? = null,
+    /** True: the brush adds to the part; false: it erases. */
+    val brushAdds: Boolean = false,
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -79,9 +88,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
-
-    /** Scale from full straightened image to the saved rectified.jpg, from the last analysis. */
-    private var savedRectScale = 1.0
 
     init {
         refreshParts()
@@ -201,7 +207,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun applyCorners() {
         val corners = _detect.value.corners ?: return
         _detect.update { it.copy(editingCorners = false) }
+        // New corners straighten the photo differently, so earlier brush strokes no longer fit.
+        _part.value?.let { p -> p.photo?.let { ph -> save(p.copy(photo = ph.copy(edits = emptyList()))) } }
         analyze(manualCorners = corners)
+    }
+
+    // ---------- outline brush ----------
+
+    fun startOutlineEditing() {
+        val edits = _part.value?.photo?.edits.orEmpty()
+        _detect.update { it.copy(editingOutline = true, draftEdits = edits, currentStroke = null) }
+    }
+
+    fun setBrushAdds(add: Boolean) = _detect.update { it.copy(brushAdds = add) }
+
+    /** A finger went down on the photo at [at] (saved photo pixels) with a brush of [radius]. */
+    fun strokeStart(at: Pt, radius: Double) =
+        _detect.update { it.copy(currentStroke = OutlineEdit(it.brushAdds, radius, listOf(at))) }
+
+    fun strokeMove(to: Pt) = _detect.update { s ->
+        val c = s.currentStroke ?: return@update s
+        val last = c.points.last()
+        // Thin the samples out to about a third of the brush radius.
+        if (hypot(to.x - last.x, to.y - last.y) < c.radius / 3) s else s.copy(currentStroke = c.copy(points = c.points + to))
+    }
+
+    fun strokeEnd() = _detect.update { s ->
+        val c = s.currentStroke ?: return@update s
+        s.copy(draftEdits = s.draftEdits + c, currentStroke = null)
+    }
+
+    fun undoStroke() = _detect.update { it.copy(draftEdits = it.draftEdits.dropLast(1)) }
+    fun clearStrokes() = _detect.update { it.copy(draftEdits = emptyList()) }
+    fun cancelOutlineEditing() = _detect.update { it.copy(editingOutline = false, draftEdits = emptyList(), currentStroke = null) }
+
+    fun applyOutlineEdits() {
+        val p = _part.value ?: return
+        val ph = p.photo ?: return
+        val edits = _detect.value.draftEdits
+        _detect.update { it.copy(editingOutline = false, draftEdits = emptyList(), currentStroke = null) }
+        save(p.copy(photo = ph.copy(edits = edits)))
+        analyze(manualCorners = ph.referenceCorners.takeIf { it.size == 4 })
     }
 
     fun cancelCornerEditing() {
@@ -212,8 +258,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The user tapped the straightened photo: measure the object there instead. */
     fun pickObjectAt(savedRectPoint: Pt) {
         val p = _part.value ?: return
+        val scale = p.photo?.rectifiedScale ?: 1.0
         analyze(manualCorners = p.photo?.referenceCorners?.takeIf { it.size == 4 },
-            seed = Pt(savedRectPoint.x / savedRectScale, savedRectPoint.y / savedRectScale))
+            seed = Pt(savedRectPoint.x / scale, savedRectPoint.y / scale))
     }
 
     fun rotateAxis() {
@@ -223,7 +270,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPartReference(r: ReferenceType) {
         val p = _part.value ?: return
-        val updated = p.copy(photo = p.photo?.copy(reference = r, referenceCorners = emptyList()))
+        val updated = p.copy(photo = p.photo?.copy(reference = r, referenceCorners = emptyList(), edits = emptyList()))
         save(updated)
         setReference(r)
         analyze()
@@ -291,7 +338,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }?.takeIf { it in 80.0..2000.0 }
             val assumed = distance == null
 
-            val a = VisionPipeline.analyze(mat, ref, corners, seed, swapAxis, distance ?: ASSUMED_DISTANCE_MM)
+            // Brush strokes are stored in saved-photo pixels; the analysis works at full resolution.
+            val oldScale = p.photo?.rectifiedScale ?: 1.0
+            val edits = p.photo?.edits.orEmpty().map { e ->
+                e.copy(radius = e.radius / oldScale, points = e.points.map { Pt(it.x / oldScale, it.y / oldScale) })
+            }
+            val a = VisionPipeline.analyze(mat, ref, corners, seed, swapAxis, distance ?: ASSUMED_DISTANCE_MM, edits)
             val notes = a.notes.toMutableList()
             if (assumed) notes += "The photo has no lens data, so a camera height of about 32 cm was assumed. Check the sizes."
 
@@ -300,7 +352,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val r = minOf(1.0, 2000.0 / max(rectBmp.width, rectBmp.height))
             val saved = if (r < 1.0) Bitmap.createScaledBitmap(rectBmp, (rectBmp.width * r).roundToInt(), (rectBmp.height * r).roundToInt(), true) else rectBmp
             AndroidImages.saveJpeg(saved, repo.file(p.id, PartRepository.RECTIFIED))
-            savedRectScale = r
 
             val profile = a.profile
             val k = profile?.scaleFactor ?: 1.0
@@ -318,6 +369,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 distanceAssumed = assumed,
                 swapAxis = swapAxis,
                 notTurned = a.notTurned,
+                rectifiedScale = r,
+                // Kept in saved-photo pixels, rescaled if the saved photo's size changed.
+                edits = p.photo?.edits.orEmpty().map { e ->
+                    val f = r / oldScale
+                    e.copy(radius = e.radius * f, points = e.points.map { Pt(it.x * f, it.y * f) })
+                },
             )
             val segments = profile?.takeIf { !a.notTurned }?.segments?.map { s ->
                 Segment(

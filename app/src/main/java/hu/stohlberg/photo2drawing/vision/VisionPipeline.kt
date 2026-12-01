@@ -1,5 +1,6 @@
 package hu.stohlberg.photo2drawing.vision
 
+import hu.stohlberg.photo2drawing.model.OutlineEdit
 import hu.stohlberg.photo2drawing.model.Pt
 import hu.stohlberg.photo2drawing.model.ReferenceType
 import org.opencv.core.Mat
@@ -36,6 +37,8 @@ object VisionPipeline {
         seed: Pt? = null,
         swapAxis: Boolean = false,
         cameraDistanceMm: Double? = null,
+        /** The user's outline corrections, in full-resolution straightened pixels. */
+        edits: List<OutlineEdit> = emptyList(),
     ): Analysis {
         val notes = mutableListOf<String>()
         val corners = manualCorners ?: ReferenceDetector.detect(bgr, reference)
@@ -44,9 +47,9 @@ object VisionPipeline {
             return Analysis(null, null, null, null, notes)
         }
         val rect = Rectifier.rectify(bgr, corners, reference)
-        val sil = ObjectSegmenter.segment(rect, seed)
+        val sil = ObjectSegmenter.applyEdits(ObjectSegmenter.segment(rect, seed), rect, edits)
         if (sil == null) {
-            notes += "The part couldn't be separated from the background. Try a plain, contrasting surface."
+            notes += "The part couldn't be separated from the background. Try a plain, contrasting surface, or paint it in with Fix outline."
             return Analysis(corners, rect, null, null, notes)
         }
         val raw = ProfileExtractor.extract(sil.mask, sil.pxPerMm, swapAxis)
